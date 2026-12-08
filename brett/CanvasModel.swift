@@ -38,8 +38,16 @@ final class CanvasModel {
     @ObservationIgnored private var resizeStart: (id: UUID, size: CGSize, center: CGPoint)?
     @ObservationIgnored private var groupCounter = 0
 
-    /// Called once per finished undo step, with the change and a short action name.
-    /// Connected to the system UndoManager by the view (step 3).
+    /// Undo history of the board (separate from the window's, which text fields use while typing).
+    @ObservationIgnored let undoManager: UndoManager = {
+        let manager = UndoManager()
+        manager.groupsByEvent = false     // each step is its own group, even two in the same event
+        return manager
+    }()
+    /// Changes whenever the history changes, so the Edit menu refreshes its titles.
+    private(set) var undoRevision = 0
+
+    /// Also called once per finished undo step (used by the tests to watch the steps).
     @ObservationIgnored var onCommit: ((DocumentChange, String) -> Void)?
     @ObservationIgnored private var openStep: OpenStep?
     @ObservationIgnored private var editingSession: OpenStep?
@@ -90,16 +98,19 @@ final class CanvasModel {
 
     func beginStep(_ name: String) {
         guard performDepth == 0 else { return }
-        if let step = openStep, step.coalesceKey == nil {
-            // A gesture that never reported its end (e.g. cancelled by the system):
-            // close its step and forget its leftover state, so the next drag starts cleanly.
-            moveOrigins = nil
-            moveMoved = false
-            resizeStart = nil
-            if !guides.isEmpty { guides = [] }
-        }
+        forgetUnfinishedGesture()
         commitPendingChanges()
         openStep = OpenStep(name: name, before: documentState, selectionBefore: selection)
+    }
+
+    /// A gesture that never reported its end (e.g. cancelled by the system):
+    /// forget its leftover state, so the next drag starts cleanly. Its step is committed after this.
+    private func forgetUnfinishedGesture() {
+        guard let step = openStep, step.coalesceKey == nil else { return }
+        moveOrigins = nil
+        moveMoved = false
+        resizeStart = nil
+        if !guides.isEmpty { guides = [] }
     }
 
     func commitStep() {
@@ -148,7 +159,49 @@ final class CanvasModel {
         guard let change = DocumentChange(from: step.before, to: documentState,
                                           selectionBefore: step.selectionBefore,
                                           selectionAfter: selection) else { return }
+        undoManager.beginUndoGrouping()
+        registerUndo(change.inverted, name: step.name)
+        undoManager.endUndoGrouping()
+        undoRevision += 1
         onCommit?(change, step.name)
+    }
+
+    // MARK: Undo / Redo
+
+    var canUndo: Bool { _ = undoRevision; return undoManager.canUndo }
+    var canRedo: Bool { _ = undoRevision; return undoManager.canRedo }
+    /// "Undo Move" etc., localized by the system.
+    var undoMenuTitle: String { _ = undoRevision; return undoManager.undoMenuItemTitle }
+    var redoMenuTitle: String { _ = undoRevision; return undoManager.redoMenuItemTitle }
+
+    func undo() {
+        finishOpenWork()                 // e.g. text typed so far: undo that first
+        guard undoManager.canUndo else { return }
+        undoManager.undo()
+        undoRevision += 1
+    }
+
+    func redo() {
+        finishOpenWork()                 // a pending change is new work and clears redo, as usual
+        guard undoManager.canRedo else { return }
+        undoManager.redo()
+        undoRevision += 1
+    }
+
+    private func finishOpenWork() {
+        endEditing()
+        forgetUnfinishedGesture()
+        commitPendingChanges()
+    }
+
+    /// Registers `change` as the action that undoes (or, while undoing, redoes) the current state.
+    /// Running it registers its own inverse, which is how redo works.
+    private func registerUndo(_ change: DocumentChange, name: String) {
+        undoManager.registerUndo(withTarget: self) { model in
+            model.apply(change)
+            model.registerUndo(change.inverted, name: name)
+        }
+        undoManager.setActionName(name)
     }
 
     // MARK: Koordinaten und Raster

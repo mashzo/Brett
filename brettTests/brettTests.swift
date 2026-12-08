@@ -408,3 +408,121 @@ struct UndoStepTests {
         #expect(model.documentState == end)
     }
 }
+
+// MARK: - Undo / Redo through the UndoManager
+
+@MainActor
+struct UndoRedoTests {
+
+    /// Three text items; the history starts empty after setup.
+    private func makeModel() -> CanvasModel {
+        let model = CanvasModel()
+        for i in 0..<3 {
+            model.addText("T\(i)", atViewport: CGPoint(x: 100 + i * 300, y: 100 + i * 50))
+        }
+        model.undoManager.removeAllActions()
+        return model
+    }
+
+    @Test func undoAndRedoOneAction() {
+        let model = makeModel()
+        model.selection = Set(model.items.map(\.id))
+        let before = model.documentState
+        model.align(.top)
+        let after = model.documentState
+
+        #expect(model.canUndo)
+        #expect(model.undoManager.undoActionName == "Align")
+        model.undo()
+        #expect(model.documentState == before)
+        #expect(model.canRedo)
+        #expect(model.undoManager.redoActionName == "Align")
+        model.redo()
+        #expect(model.documentState == after)
+    }
+
+    @Test func undoRestoresSelection() {
+        let model = makeModel()
+        let ids = model.items.map(\.id)
+        model.selection = [ids[0], ids[1]]
+        model.deleteSelection()
+        #expect(model.selection.isEmpty)
+        model.undo()
+        #expect(model.selection == [ids[0], ids[1]])
+    }
+
+    @Test func twoStepsInARowAreTwoUndos() {
+        let model = makeModel()
+        model.selection = Set(model.items.map(\.id))
+        let start = model.documentState
+        model.align(.top)
+        let afterAlign = model.documentState
+        model.groupSelection()
+        model.undo()
+        #expect(model.documentState == afterAlign)
+        model.undo()
+        #expect(model.documentState == start)
+        #expect(!model.canUndo)
+    }
+
+    @Test func newActionAfterUndoClearsRedo() {
+        let model = makeModel()
+        model.selection = Set(model.items.map(\.id))
+        model.align(.top)
+        model.undo()
+        #expect(model.canRedo)
+        model.align(.left)
+        #expect(!model.canRedo)
+    }
+
+    @Test func undoWhileTypingUndoesTheTyping() throws {
+        let model = makeModel()
+        let id = model.items[0].id
+        let before = model.documentState
+        model.beginEditing(id)
+        model.setText("changed", for: id)
+        model.undo()                          // editing ends, the typing is undone
+        #expect(model.editingID == nil)
+        #expect(model.documentState == before)
+    }
+
+    @Test func undoAPendingStyleChange() {
+        let model = makeModel()
+        let id = model.beginDraw(.rectangle, atViewport: .zero)
+        model.updateDraw(id, tool: .rectangle, from: .zero, to: CGPoint(x: 80, y: 80))
+        model.finishDraw(id, tool: .rectangle, dragged: true)
+        let drawn = model.documentState
+        for w in 1...5 { model.updateAppearance(id) { $0.lineWidth = CGFloat(w) } }
+        model.undo()                          // the style step is still open: it is closed, then undone
+        #expect(model.documentState == drawn)
+        model.undo()
+        #expect(model.item(id) == nil)
+    }
+
+    @Test func undoEverythingAndRedoEverything() throws {
+        let model = makeModel()
+        let start = model.documentState
+        let ids = model.items.map(\.id)
+
+        model.selection = Set(ids)
+        model.align(.top)
+        model.groupSelection()
+        model.beginMove(clicked: ids[0], extend: false)
+        model.updateMove(screenTranslation: CGSize(width: 40, height: 60))
+        model.endMove(clicked: ids[0])
+        model.addText(atViewport: CGPoint(x: 50, y: 400))
+        let text = try #require(model.editingID)
+        model.setText("note", for: text)
+        model.endEditing()
+        model.selection = [ids[1]]
+        model.deleteSelection()
+        let end = model.documentState
+
+        var undos = 0
+        while model.canUndo { model.undo(); undos += 1 }
+        #expect(undos == 5)
+        #expect(model.documentState == start)
+        while model.canRedo { model.redo() }
+        #expect(model.documentState == end)
+    }
+}

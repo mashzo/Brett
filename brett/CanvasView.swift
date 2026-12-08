@@ -17,6 +17,7 @@ struct CanvasView: View {
     @State private var monitorInstalled = false
     @State private var isTargeted = false
     @FocusState private var canvasFocused: Bool
+    @Environment(\.undoManager) private var windowUndoManager
 
     init(model: CanvasModel) {
         self.model = model
@@ -135,6 +136,9 @@ struct CanvasView: View {
         .onDeleteCommand { model.deleteSelection() }
         .onChange(of: model.editingID) { _, new in
             if new == nil { canvasFocused = true }
+            // The window's history only holds keystrokes of the text field being edited.
+            // Clear it so ⌘Z in the next text field never reaches a field that is gone.
+            windowUndoManager?.removeAllActions()
         }
         .onAppear { installEventMonitor() }
     }

@@ -8,6 +8,24 @@ struct CanvasCommands: Commands {
     let model: CanvasModel
 
     var body: some Commands {
+        // Our own Undo/Redo: the board has its own history (CanvasModel.undoManager).
+        // While a text field is being edited, ⌘Z goes to the text field as usual.
+        CommandGroup(replacing: .undoRedo) {
+            Button(model.editingID != nil ? String(localized: "Undo") : model.undoMenuTitle) {
+                if isTextFieldActive { NSApp.sendAction(Selector(("undo:")), to: nil, from: nil) }
+                else { model.undo() }
+            }
+            .keyboardShortcut("z", modifiers: .command)
+            .disabled(model.editingID == nil && !model.canUndo)
+
+            Button(model.editingID != nil ? String(localized: "Redo") : model.redoMenuTitle) {
+                if isTextFieldActive { NSApp.sendAction(Selector(("redo:")), to: nil, from: nil) }
+                else { model.redo() }
+            }
+            .keyboardShortcut("z", modifiers: [.command, .shift])
+            .disabled(model.editingID == nil && !model.canRedo)
+        }
+
         CommandMenu("Anordnen") {
             Button("In den Vordergrund") { model.bringToFront() }
                 .keyboardShortcut("]", modifiers: [.command, .option])
@@ -42,5 +60,10 @@ struct CanvasCommands: Commands {
             Button("Am Raster einrasten ein/aus") { model.snapToGrid.toggle() }
                 .keyboardShortcut("'", modifiers: .command)
         }
+    }
+
+    /// True while the cursor is in a text field (e.g. editing a text item).
+    private var isTextFieldActive: Bool {
+        NSApp.keyWindow?.firstResponder is NSTextView
     }
 }
