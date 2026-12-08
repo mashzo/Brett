@@ -48,7 +48,7 @@ struct LayersPanel: View {
     @State private var scrollY: CGFloat = 0
     @State private var draggingID: UUID?
     @State private var pointerY: CGFloat = 0      // Mausposition im sichtbaren Bereich der Liste
-    @State private var grabOffset: CGFloat = 0    // wo in der Zeile wurde sie angefasst
+    @State private var grabOffset: CGFloat = 0    // where inside the row it was grabbed (0...rowH)
     @State private var scrollHolder = ScrollHolder()
     @State private var ticker = Timer.publish(every: 1.0 / 60.0, on: .main, in: .common).autoconnect()
 
@@ -68,7 +68,7 @@ struct LayersPanel: View {
                         }
                     }
 
-                    if let id = draggingID, let row = rows.first(where: { $0.id == id }) {
+                    if let id = draggingID, rows.contains(where: { $0.id == id }) {
                         let slot = currentSlot(rowCount: rows.count)
                         if let target = model.dropTarget(dragging: id, slot: slot, rows: rows) {
                             Rectangle()
@@ -78,11 +78,6 @@ struct LayersPanel: View {
                                 .offset(y: CGFloat(slot) * rowH - 1)
                                 .allowsHitTesting(false)
                         }
-                        rowContent(row, selected: true)
-                            .background(.regularMaterial)
-                            .shadow(color: .black.opacity(0.2), radius: 4, y: 2)
-                            .offset(y: pointerY + scrollY - grabOffset)
-                            .allowsHitTesting(false)
                     }
                 }
                 .background(
@@ -95,6 +90,21 @@ struct LayersPanel: View {
             }
             .coordinateSpace(name: "layersViewport")
             .onPreferenceChange(ScrollYKey.self) { scrollY = $0 }
+            // The floating row lives outside the scrolled content, in viewport coordinates.
+            // Inside the content, .offset only moved its drawing, so SwiftUI could skip or clip it.
+            .overlay(alignment: .topLeading) {
+                ZStack(alignment: .topLeading) {
+                    if let id = draggingID, let row = rows.first(where: { $0.id == id }) {
+                        rowContent(row, selected: true)
+                            .background(.regularMaterial)
+                            .shadow(color: .black.opacity(0.2), radius: 4, y: 2)
+                            .offset(y: pointerY - grabOffset)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .clipped()   // like before: not drawn over the header when dragging past the edge
+                .allowsHitTesting(false)
+            }
         }
         .frame(width: 250)
         .background(Color(nsColor: .controlBackgroundColor))
@@ -189,7 +199,7 @@ struct LayersPanel: View {
             .onChanged { value in
                 if draggingID == nil {
                     draggingID = row.id
-                    grabOffset = value.startLocation.y + scrollY - CGFloat(index) * rowH
+                    grabOffset = value.startLocation.y + scrollOffset() - CGFloat(index) * rowH
                 }
                 pointerY = value.location.y
             }
@@ -205,8 +215,16 @@ struct LayersPanel: View {
 
     /// Einfügeposition (vor Zeile k), abgeleitet aus der Mausposition inklusive Scrollstand.
     private func currentSlot(rowCount: Int) -> Int {
-        let contentY = pointerY + scrollY
+        let contentY = pointerY + scrollOffset()
         return min(max(Int((contentY / rowH).rounded()), 0), rowCount)
+    }
+
+    /// How far the list is scrolled down, read directly from the underlying NSScrollView.
+    /// The scrollY preference can be stale after scrolling, so it is only a fallback.
+    private func scrollOffset() -> CGFloat {
+        guard let sv = scrollHolder.scrollView, let doc = sv.documentView else { return scrollY }
+        let clip = sv.contentView.bounds
+        return doc.isFlipped ? clip.origin.y : doc.frame.height - clip.maxY
     }
 
     private func indicatorIndent(_ target: DropTarget) -> CGFloat {
@@ -236,6 +254,7 @@ struct LayersPanel: View {
         y = min(max(0, y), max(0, doc.frame.height - clip.bounds.height))
         clip.scroll(to: NSPoint(x: clip.bounds.origin.x, y: y))
         sv.reflectScrolledClipView(clip)
+        scrollY = scrollOffset()   // state change redraws the drop line even if the mouse stands still
     }
 }
 
