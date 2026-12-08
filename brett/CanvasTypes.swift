@@ -59,7 +59,7 @@ enum ShapeKind {
     }
 }
 
-struct Appearance {
+struct Appearance: Equatable {
     var fill: Color = Color(white: 0.85)
     var stroke: Color = Color(white: 0.12)
     var lineWidth: CGFloat = 2
@@ -67,22 +67,34 @@ struct Appearance {
 
 /// Eine Linie liegt in einem Rahmen. Start und Ende sind relativ zu diesem Rahmen (0...1),
 /// dadurch lassen sich Linien wie alle anderen Items verschieben, skalieren und ausrichten.
-struct LineData {
+struct LineData: Equatable {
     var startUnit: CGPoint
     var endUnit: CGPoint
     var arrow: Bool
 }
 
-enum ItemContent {
+enum ItemContent: Equatable {
     case image(NSImage)
     case text(String)
     case shape(ShapeKind, Appearance)
     case line(LineData, Appearance)
+
+    /// Images compare by identity (same NSImage object), which is cheap and enough
+    /// to detect changes: editing never mutates an image, it only replaces it.
+    static func == (lhs: ItemContent, rhs: ItemContent) -> Bool {
+        switch (lhs, rhs) {
+        case (.image(let a), .image(let b)): return a === b
+        case (.text(let a), .text(let b)): return a == b
+        case (.shape(let k1, let a1), .shape(let k2, let a2)): return k1 == k2 && a1 == a2
+        case (.line(let d1, let a1), .line(let d2, let a2)): return d1 == d2 && a1 == a2
+        default: return false
+        }
+    }
 }
 
 /// Ein Element auf der Canvas. Die Reihenfolge im Array = Ebenen-Reihenfolge
 /// (letztes Element liegt ganz vorne).
-struct CanvasItem: Identifiable {
+struct CanvasItem: Identifiable, Equatable {
     let id = UUID()
     var name: String
     var content: ItemContent
@@ -118,9 +130,10 @@ struct CanvasItem: Identifiable {
     }
 }
 
-struct ItemGroup {
+/// Document data of a group. Whether it is expanded in the layers panel is UI state
+/// (`CanvasModel.collapsedGroups`), so it is not saved and not undoable.
+struct ItemGroup: Equatable {
     var name: String
-    var expanded: Bool = true
 }
 
 /// Hilfslinie beim Einrasten (in Canvas-Koordinaten)

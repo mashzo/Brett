@@ -141,9 +141,9 @@ struct LayersPanel: View {
         HStack(spacing: 6) {
             if row.isGroup {
                 Button {
-                    model.groups[row.id]?.expanded.toggle()
+                    model.toggleGroupExpanded(row.id)
                 } label: {
-                    Image(systemName: (model.groups[row.id]?.expanded ?? true) ? "chevron.down" : "chevron.right")
+                    Image(systemName: model.isGroupExpanded(row.id) ? "chevron.down" : "chevron.right")
                         .frame(width: 14)
                 }
                 .buttonStyle(.plain)

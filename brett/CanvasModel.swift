@@ -30,10 +30,15 @@ final class CanvasModel {
     var viewportSize = CGSize(width: 800, height: 600)
     var viewportCenter: CGPoint { CGPoint(x: viewportSize.width / 2, y: viewportSize.height / 2) }
 
+    /// Groups that are collapsed in the layers panel (UI state, not saved, not undoable).
+    var collapsedGroups: Set<UUID> = []
+
     @ObservationIgnored private var moveOrigins: [UUID: CGPoint]?
     @ObservationIgnored private var moveMoved = false
+    @ObservationIgnored private var resizeStart: (id: UUID, size: CGSize, center: CGPoint)?
     @ObservationIgnored private var groupCounter = 0
     var isMoving: Bool { moveOrigins != nil }
+    var isResizing: Bool { resizeStart != nil }
 
     var effectiveTool: Tool { spaceDown ? .pan : tool }
 
@@ -109,6 +114,47 @@ final class CanvasModel {
             items.remove(at: i)
             selection.remove(id)
         }
+    }
+
+    func setText(_ text: String, for id: UUID) {
+        guard let i = index(of: id), case .text = items[i].content else { return }
+        items[i].content = .text(text)
+    }
+
+    // MARK: Resize (handle at the bottom right; the top left corner stays fixed)
+
+    func beginResize(_ id: UUID) {
+        guard let i = index(of: id) else { return }
+        resizeStart = (id, items[i].size, items[i].center)
+    }
+
+    /// Images keep their aspect ratio, everything else can be resized freely.
+    func updateResize(screenTranslation t: CGSize) {
+        guard let start = resizeStart, let i = index(of: start.id) else { return }
+        let isImage: Bool = { if case .image = items[i].content { return true } else { return false } }()
+
+        let topLeft = CGPoint(x: start.center.x - start.size.width / 2,
+                              y: start.center.y - start.size.height / 2)
+        let grid = Self.gridStep(zoom: zoom)
+        let snap = snapToGrid && !NSEvent.modifierFlags.contains(.command)
+
+        var w = max(40, start.size.width + t.width / zoom)
+        if snap { w = max(grid, ((topLeft.x + w) / grid).rounded() * grid - topLeft.x) }
+
+        var h: CGFloat
+        if isImage {
+            h = w * start.size.height / start.size.width
+        } else {
+            h = max(30, start.size.height + t.height / zoom)
+            if snap { h = max(grid, ((topLeft.y + h) / grid).rounded() * grid - topLeft.y) }
+        }
+
+        items[i].size = CGSize(width: w, height: h)
+        items[i].center = CGPoint(x: topLeft.x + w / 2, y: topLeft.y + h / 2)
+    }
+
+    func endResize() {
+        resizeStart = nil
     }
 
     // MARK: Zeichnen (Linie, Pfeil, Formen)
@@ -402,7 +448,7 @@ final class CanvasModel {
         for entry in displayTree() {
             if entry.isGroup {
                 rows.append(LayerRow(id: entry.id, isGroup: true, groupID: nil))
-                if groups[entry.id]?.expanded ?? true {
+                if isGroupExpanded(entry.id) {
                     for c in entry.children { rows.append(LayerRow(id: c, isGroup: false, groupID: entry.id)) }
                 }
             } else {
@@ -410,6 +456,14 @@ final class CanvasModel {
             }
         }
         return rows
+    }
+
+    func isGroupExpanded(_ gid: UUID) -> Bool {
+        !collapsedGroups.contains(gid)
+    }
+
+    func toggleGroupExpanded(_ gid: UUID) {
+        if collapsedGroups.contains(gid) { collapsedGroups.remove(gid) } else { collapsedGroups.insert(gid) }
     }
 
     /// Wohin käme die gezogene Zeile, wenn sie an Position `slot` (vor Zeile `slot`) losgelassen wird?

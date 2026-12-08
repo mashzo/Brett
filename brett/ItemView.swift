@@ -8,7 +8,6 @@ struct ItemView: View {
     var model: CanvasModel
     let id: UUID
 
-    @State private var resizeStart: (size: CGSize, center: CGPoint)?
     @FocusState private var textFocused: Bool
 
     var body: some View {
@@ -102,9 +101,7 @@ struct ItemView: View {
                 if let i = model.index(of: id), case .text(let s) = model.items[i].content { return s }
                 return ""
             },
-            set: { new in
-                if let i = model.index(of: id) { model.items[i].content = .text(new) }
-            }
+            set: { new in model.setText(new, for: id) }
         )
     }
 
@@ -122,11 +119,8 @@ struct ItemView: View {
             .onEnded { _ in model.endMove(clicked: id) }
     }
 
-    /// Bilder behalten ihr Seitenverhältnis, alles andere lässt sich frei aufziehen.
     private func resizeHandle(for item: CanvasItem) -> some View {
-        let isImage: Bool = { if case .image = item.content { return true } else { return false } }()
-
-        return Circle()
+        Circle()
             .fill(Color.white)
             .overlay(Circle().stroke(Color.accentColor, lineWidth: 2))
             .frame(width: 14, height: 14)
@@ -134,33 +128,10 @@ struct ItemView: View {
             .gesture(
                 DragGesture(minimumDistance: 0, coordinateSpace: .named("viewport"))
                     .onChanged { value in
-                        guard let i = model.index(of: id) else { return }
-                        if resizeStart == nil {
-                            resizeStart = (model.items[i].size, model.items[i].center)
-                        }
-                        guard let start = resizeStart else { return }
-
-                        // Obere linke Ecke bleibt fix
-                        let topLeft = CGPoint(x: start.center.x - start.size.width / 2,
-                                              y: start.center.y - start.size.height / 2)
-                        let grid = CanvasModel.gridStep(zoom: model.zoom)
-                        let snap = model.snapToGrid && !NSEvent.modifierFlags.contains(.command)
-
-                        var w = max(40, start.size.width + value.translation.width / model.zoom)
-                        if snap { w = max(grid, ((topLeft.x + w) / grid).rounded() * grid - topLeft.x) }
-
-                        var h: CGFloat
-                        if isImage {
-                            h = w * start.size.height / start.size.width
-                        } else {
-                            h = max(30, start.size.height + value.translation.height / model.zoom)
-                            if snap { h = max(grid, ((topLeft.y + h) / grid).rounded() * grid - topLeft.y) }
-                        }
-
-                        model.items[i].size = CGSize(width: w, height: h)
-                        model.items[i].center = CGPoint(x: topLeft.x + w / 2, y: topLeft.y + h / 2)
+                        if !model.isResizing { model.beginResize(id) }
+                        model.updateResize(screenTranslation: value.translation)
                     }
-                    .onEnded { _ in resizeStart = nil }
+                    .onEnded { _ in model.endResize() }
             )
     }
 }
