@@ -252,12 +252,15 @@ struct CanvasView: View {
         panel.allowedContentTypes = [.image]
         panel.allowsMultipleSelection = true
         panel.canChooseDirectories = false
-        guard panel.runModal() == .OK else { return }
-        let c = model.viewportCenter
-        for (i, url) in panel.urls.enumerated() {
-            model.addImage(from: url,
-                           atViewport: CGPoint(x: c.x + CGFloat(i) * 30, y: c.y + CGFloat(i) * 30),
-                           extend: i > 0)
+        // begin instead of runModal: a modal loop blocks clicks on the canvas afterwards
+        panel.begin { response in
+            guard response == .OK else { return }
+            let c = model.viewportCenter
+            for (i, url) in panel.urls.enumerated() {
+                model.addImage(from: url,
+                               atViewport: CGPoint(x: c.x + CGFloat(i) * 30, y: c.y + CGFloat(i) * 30),
+                               extend: i > 0)
+            }
         }
     }
 

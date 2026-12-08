@@ -1,7 +1,7 @@
 import SwiftUI
 
 @main
-struct DeinAppName: App {
+struct BrettApp: App {
     @State private var model = CanvasModel()
 
     var body: some Scene {
