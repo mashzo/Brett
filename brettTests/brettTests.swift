@@ -192,3 +192,219 @@ struct DocumentChangeTests {
         expectReversible(model) { $0.ungroupSelection() }
     }
 }
+
+// MARK: - Undo steps (transactions)
+
+/// Checks that actions are grouped into the right undo steps.
+@MainActor
+struct UndoStepTests {
+
+    /// Collects every finished step the model reports.
+    private final class Recorder {
+        var steps: [(change: DocumentChange, name: String)] = []
+        var names: [String] { steps.map(\.name) }
+    }
+
+    /// Model with three text items, plus a recorder that only sees steps from now on.
+    private func makeModel() -> (CanvasModel, Recorder) {
+        let model = CanvasModel()
+        for i in 0..<3 {
+            model.addText("T\(i)", atViewport: CGPoint(x: 100 + i * 300, y: 100 + i * 50))
+        }
+        let recorder = Recorder()
+        model.onCommit = { change, name in recorder.steps.append((change, name)) }
+        return (model, recorder)
+    }
+
+    private func drawRectangle(_ model: CanvasModel) -> UUID {
+        let id = model.beginDraw(.rectangle, atViewport: CGPoint(x: 10, y: 10))
+        model.updateDraw(id, tool: .rectangle, from: CGPoint(x: 10, y: 10), to: CGPoint(x: 90, y: 90))
+        model.finishDraw(id, tool: .rectangle, dragged: true)
+        return id
+    }
+
+    // MARK: One-shot actions
+
+    @Test func oneShotActionIsOneStep() {
+        let (model, rec) = makeModel()
+        model.selection = Set(model.items.map(\.id))
+        model.align(.top)
+        #expect(rec.names == ["Align"])
+    }
+
+    @Test func actionWithoutEffectRecordsNothing() {
+        let (model, rec) = makeModel()
+        model.selection = []
+        model.groupSelection()
+        model.align(.left)
+        model.deleteSelection()
+        #expect(rec.names.isEmpty)
+    }
+
+    @Test func severalImagesAreOneStep() {
+        let (model, rec) = makeModel()
+        model.perform("Add Images") {
+            for i in 0..<3 {
+                model.addImage(NSImage(size: CGSize(width: 50, height: 50)), name: "img\(i)",
+                               atViewport: CGPoint(x: i * 30, y: i * 30), extend: i > 0)
+            }
+        }
+        #expect(rec.names == ["Add Images"])
+        #expect(rec.steps.first?.change.items.count == 3)
+    }
+
+    // MARK: Gestures
+
+    @Test func dragIsOneStep() {
+        let (model, rec) = makeModel()
+        let id = model.items[0].id
+        model.beginMove(clicked: id, extend: false)
+        for x in stride(from: 5, through: 250, by: 5) {
+            model.updateMove(screenTranslation: CGSize(width: x, height: x / 2))
+        }
+        model.endMove(clicked: id)
+        #expect(rec.names == ["Move"])
+    }
+
+    @Test func clickWithoutDragRecordsNothing() {
+        let (model, rec) = makeModel()
+        let id = model.items[1].id
+        model.beginMove(clicked: id, extend: false)
+        model.endMove(clicked: id)
+        #expect(rec.names.isEmpty)
+        #expect(model.selection == [id])     // selecting still works
+    }
+
+    @Test func resizeIsOneStep() {
+        let (model, rec) = makeModel()
+        let id = model.items[2].id
+        model.beginResize(id)
+        for d in 1...20 { model.updateResize(screenTranslation: CGSize(width: d * 4, height: d * 3)) }
+        model.endResize()
+        #expect(rec.names == ["Resize"])
+    }
+
+    @Test func drawingIsOneStepAndAClickedLineIsNone() {
+        let (model, rec) = makeModel()
+        _ = drawRectangle(model)
+        let line = model.beginDraw(.line, atViewport: .zero)
+        model.finishDraw(line, tool: .line, dragged: false)   // a click: no line is created
+        #expect(rec.names == ["Draw Shape"])
+    }
+
+    @Test func unfinishedGestureIsClosedByTheNextStep() {
+        let (model, rec) = makeModel()
+        let id = model.items[0].id
+        model.beginMove(clicked: id, extend: false)
+        model.updateMove(screenTranslation: CGSize(width: 100, height: 0))
+        // endMove never arrives (e.g. a cancelled gesture)
+        model.deleteSelection()
+        #expect(rec.names == ["Move", "Delete"])
+    }
+
+    // MARK: Rapid repeats (color picker, stepper)
+
+    @Test func styleChangesAreMergedUntilCommitted() {
+        let (model, rec) = makeModel()
+        let id = drawRectangle(model)
+        for w in 1...10 { model.updateAppearance(id) { $0.lineWidth = CGFloat(w) } }
+        #expect(rec.names == ["Draw Shape"])                  // still open
+        model.commitPendingChanges()
+        #expect(rec.names == ["Draw Shape", "Change Style"])
+    }
+
+    @Test func styleStepEndsAfterAPause() async throws {
+        let (model, rec) = makeModel()
+        let id = drawRectangle(model)
+        model.updateAppearance(id) { $0.lineWidth = 7 }
+        model.updateAppearance(id) { $0.lineWidth = 8 }
+        try await Task.sleep(for: .milliseconds(900))
+        #expect(rec.names == ["Draw Shape", "Change Style"])
+    }
+
+    @Test func otherActionEndsStyleStep() {
+        let (model, rec) = makeModel()
+        let id = drawRectangle(model)
+        model.updateAppearance(id) { $0.lineWidth = 5 }
+        model.deleteSelection()
+        #expect(rec.names == ["Draw Shape", "Change Style", "Delete"])
+    }
+
+    // MARK: Text editing
+
+    @Test func newTextAndTypingIsOneStep() throws {
+        let (model, rec) = makeModel()
+        model.addText(atViewport: CGPoint(x: 500, y: 500))
+        let id = try #require(model.editingID)
+        model.setText("H", for: id)
+        model.setText("Hi", for: id)
+        model.endEditing()
+        #expect(rec.names == ["Add Text"])
+        let added = try #require(rec.steps.first?.change.items.first?.after)
+        #expect(added.content == .text("Hi"))
+    }
+
+    @Test func emptyNewTextRecordsNothing() {
+        let (model, rec) = makeModel()
+        model.addText(atViewport: CGPoint(x: 500, y: 500))
+        model.endEditing()
+        #expect(rec.names.isEmpty)
+        #expect(model.items.count == 3)
+    }
+
+    @Test func editingExistingTextIsOneStep() {
+        let (model, rec) = makeModel()
+        let id = model.items[0].id
+        model.beginEditing(id)
+        model.setText("T0 a", for: id)
+        model.setText("T0 ab", for: id)
+        model.endEditing()
+        #expect(rec.names == ["Typing"])
+    }
+
+    @Test func actionWhileTypingSplitsTheSteps() {
+        let (model, rec) = makeModel()
+        let id = model.items[0].id
+        model.selection = [id]
+        model.beginEditing(id)
+        model.setText("x", for: id)
+        model.bringToFront()                // e.g. ⌥⌘] from the menu while typing
+        model.setText("xy", for: id)
+        model.endEditing()
+        #expect(rec.names == ["Typing", "Change Layer Order", "Typing"])
+    }
+
+    // MARK: The whole history
+
+    /// Many different actions, then undo all of them backwards and redo them forwards.
+    @Test func undoingEverythingRestoresTheStart() throws {
+        let (model, rec) = makeModel()
+        let start = model.documentState
+        let ids = model.items.map(\.id)
+
+        model.selection = Set(ids)
+        model.align(.top)
+        model.groupSelection()
+        model.beginMove(clicked: ids[0], extend: false)
+        model.updateMove(screenTranslation: CGSize(width: 40, height: 60))
+        model.endMove(clicked: ids[0])
+        let rect = drawRectangle(model)
+        model.updateAppearance(rect) { $0.lineWidth = 12 }
+        model.moveLayer(rect, toSlot: 2)
+        model.addText(atViewport: CGPoint(x: 50, y: 400))
+        let text = try #require(model.editingID)
+        model.setText("note", for: text)
+        model.endEditing()
+        model.selection = [ids[1]]
+        model.deleteSelection()
+        model.selection = Set(ids)
+        model.ungroupSelection()
+        let end = model.documentState
+
+        #expect(rec.steps.count >= 9)
+        for step in rec.steps.reversed() { model.apply(step.change.inverted) }
+        #expect(model.documentState == start)
+        for step in rec.steps { model.apply(step.change) }
+        #expect(model.documentState == end)
+    }
+}

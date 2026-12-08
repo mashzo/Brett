@@ -34,7 +34,7 @@ struct ItemView: View {
                 .simultaneousGesture(
                     TapGesture(count: 2).onEnded {
                         if model.effectiveTool == .select, case .text = item.content {
-                            model.editingID = id
+                            model.beginEditing(id)
                         }
                     }
                 )

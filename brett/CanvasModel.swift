@@ -37,6 +37,16 @@ final class CanvasModel {
     @ObservationIgnored private var moveMoved = false
     @ObservationIgnored private var resizeStart: (id: UUID, size: CGSize, center: CGPoint)?
     @ObservationIgnored private var groupCounter = 0
+
+    /// Called once per finished undo step, with the change and a short action name.
+    /// Connected to the system UndoManager by the view (step 3).
+    @ObservationIgnored var onCommit: ((DocumentChange, String) -> Void)?
+    @ObservationIgnored private var openStep: OpenStep?
+    @ObservationIgnored private var editingSession: OpenStep?
+    @ObservationIgnored private var coalesceTask: Task<Void, Never>?
+    /// > 0 while the body of a perform runs. Only then do nested calls join the outer step.
+    @ObservationIgnored private var performDepth = 0
+
     var isMoving: Bool { moveOrigins != nil }
     var isResizing: Bool { resizeStart != nil }
 
@@ -47,6 +57,98 @@ final class CanvasModel {
         tool = new
         if new == .line || new == .arrow { lastLineTool = new }
         if new.shapeKind != nil { lastShapeTool = new }
+    }
+
+    // MARK: Undo steps (transactions)
+    //
+    // Every document change runs inside a step. The model remembers the document
+    // at the start and, at the end, records only the difference (DocumentChange).
+    // - perform: one-shot actions (delete, add, …). Calls nested inside a perform join its step.
+    // - beginStep / commitStep: gestures (move, resize, draw) = one step per drag.
+    //   Long top-level methods use `beginStep(…); defer { commitStep() }` instead of perform.
+    // - performCoalesced: rapid repeats (color picker drag) = one step until 0.6 s pause.
+    // - Text editing is its own session: everything typed until editing ends = one step.
+
+    private struct OpenStep {
+        let name: String
+        let before: DocumentState
+        let selectionBefore: Set<UUID>
+        var coalesceKey: String? = nil
+    }
+
+    func perform(_ name: String, _ body: () -> Void) {
+        if performDepth > 0 {
+            body()                      // nested (e.g. one image of a multi-drop): joins the outer step
+            return
+        }
+        beginStep(name)
+        performDepth += 1
+        body()
+        performDepth -= 1
+        commitStep()
+    }
+
+    func beginStep(_ name: String) {
+        guard performDepth == 0 else { return }
+        if let step = openStep, step.coalesceKey == nil {
+            // A gesture that never reported its end (e.g. cancelled by the system):
+            // close its step and forget its leftover state, so the next drag starts cleanly.
+            moveOrigins = nil
+            moveMoved = false
+            resizeStart = nil
+            if !guides.isEmpty { guides = [] }
+        }
+        commitPendingChanges()
+        openStep = OpenStep(name: name, before: documentState, selectionBefore: selection)
+    }
+
+    func commitStep() {
+        guard performDepth == 0, let step = openStep else { return }
+        openStep = nil
+        coalesceTask?.cancel()
+        record(step)
+    }
+
+    func performCoalesced(_ name: String, key: String, _ body: () -> Void) {
+        if performDepth > 0 {
+            body()
+            return
+        }
+        if openStep?.coalesceKey != key {
+            beginStep(name)
+            openStep?.coalesceKey = key
+        }
+        body()
+        coalesceTask?.cancel()
+        coalesceTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(600))
+            guard !Task.isCancelled else { return }
+            self?.commitStep()
+        }
+    }
+
+    /// Closes everything still open (a coalesced step, the text typed so far),
+    /// so the next action or an undo starts from a clean state. Editing stays active;
+    /// the next keystroke starts a new typing step (see setText).
+    func commitPendingChanges() {
+        if openStep != nil { commitStep() }
+        if let session = editingSession {
+            editingSession = nil
+            record(session)
+        }
+    }
+
+    /// Never during an open step, so each change is recorded exactly once.
+    private func startEditingSession(_ name: String) {
+        guard openStep == nil else { return }
+        editingSession = OpenStep(name: name, before: documentState, selectionBefore: selection)
+    }
+
+    private func record(_ step: OpenStep) {
+        guard let change = DocumentChange(from: step.before, to: documentState,
+                                          selectionBefore: step.selectionBefore,
+                                          selectionAfter: selection) else { return }
+        onCommit?(change, step.name)
     }
 
     // MARK: Koordinaten und Raster
@@ -81,12 +183,14 @@ final class CanvasModel {
     // MARK: Hinzufügen
 
     func addImage(_ image: NSImage, name: String, atViewport p: CGPoint, extend: Bool = false) {
-        let aspect = image.size.height / max(image.size.width, 1)
-        let item = CanvasItem(name: name, content: .image(image),
-                              center: canvasPoint(fromViewport: p),
-                              size: CGSize(width: 300, height: 300 * aspect))
-        items.append(item)
-        if extend { selection.insert(item.id) } else { selection = [item.id] }
+        perform("Add Image") {
+            let aspect = image.size.height / max(image.size.width, 1)
+            let item = CanvasItem(name: name, content: .image(image),
+                                  center: canvasPoint(fromViewport: p),
+                                  size: CGSize(width: 300, height: 300 * aspect))
+            items.append(item)
+            if extend { selection.insert(item.id) } else { selection = [item.id] }
+        }
     }
 
     func addImage(from url: URL, atViewport p: CGPoint, extend: Bool = false) {
@@ -95,29 +199,63 @@ final class CanvasModel {
     }
 
     /// Ohne Text: leeres Textfeld, direkt im Bearbeiten-Modus.
+    /// Empty text: adding it and typing into it is one undo step ("Add Text").
+    /// If it stays empty it is removed again and no step is recorded at all.
     func addText(_ text: String = "", atViewport p: CGPoint) {
         endEditing()
-        let item = CanvasItem(name: "Text", content: .text(text),
-                              center: canvasPoint(fromViewport: p),
-                              size: CGSize(width: 280, height: 120))
-        items.append(item)
-        selection = [item.id]
-        if text.isEmpty { editingID = item.id }
+        let add = {
+            let item = CanvasItem(name: "Text", content: .text(text),
+                                  center: self.canvasPoint(fromViewport: p),
+                                  size: CGSize(width: 280, height: 120))
+            self.items.append(item)
+            self.selection = [item.id]
+            if text.isEmpty { self.editingID = item.id }
+        }
+        if text.isEmpty && openStep == nil {
+            commitPendingChanges()
+            startEditingSession("Add Text")
+            add()
+        } else {
+            perform("Add Text", add)
+        }
+    }
+
+    /// Double-click on a text item.
+    func beginEditing(_ id: UUID) {
+        commitPendingChanges()
+        endEditing()
+        editingID = id
     }
 
     func endEditing() {
         guard let id = editingID else { return }
         editingID = nil
         // Leere Textfelder wieder entfernen
-        if let i = index(of: id), case .text(let s) = items[i].content,
-           s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            items.remove(at: i)
-            selection.remove(id)
+        let removeIfEmpty = {
+            if let i = self.index(of: id), case .text(let s) = self.items[i].content,
+               s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                self.items.remove(at: i)
+                self.selection.remove(id)
+            }
+        }
+        if let session = editingSession {
+            editingSession = nil
+            removeIfEmpty()
+            record(session)
+        } else {
+            perform("Delete Text", removeIfEmpty)
         }
     }
 
+    /// While editing, every keystroke lands here. The first one starts the typing step,
+    /// which ends with endEditing (or the next other action).
     func setText(_ text: String, for id: UUID) {
         guard let i = index(of: id), case .text = items[i].content else { return }
+        guard editingID == id else {
+            perform("Edit Text") { items[i].content = .text(text) }
+            return
+        }
+        if editingSession == nil { startEditingSession("Typing") }
         items[i].content = .text(text)
     }
 
@@ -125,6 +263,7 @@ final class CanvasModel {
 
     func beginResize(_ id: UUID) {
         guard let i = index(of: id) else { return }
+        beginStep("Resize")
         resizeStart = (id, items[i].size, items[i].center)
     }
 
@@ -154,30 +293,38 @@ final class CanvasModel {
     }
 
     func endResize() {
+        guard resizeStart != nil else { return }
         resizeStart = nil
+        commitStep()
     }
 
     // MARK: Zeichnen (Linie, Pfeil, Formen)
 
+    /// Starts the "Draw" step; finishDraw ends it.
     func beginDraw(_ tool: Tool, atViewport p: CGPoint) -> UUID {
         let content: ItemContent
         let name: String
+        let stepName: String
         switch tool {
         case .line:
             var look = Appearance()
             look.lineWidth = 3
             content = .line(LineData(startUnit: .zero, endUnit: CGPoint(x: 1, y: 1), arrow: false), look)
             name = "Linie"
+            stepName = "Draw Line"
         case .arrow:
             var look = Appearance()
             look.lineWidth = 3
             content = .line(LineData(startUnit: .zero, endUnit: CGPoint(x: 1, y: 1), arrow: true), look)
             name = "Pfeil"
+            stepName = "Draw Arrow"
         default:
             let kind = tool.shapeKind ?? .rectangle
             content = .shape(kind, Appearance())
             name = kind.title
+            stepName = "Draw Shape"
         }
+        beginStep(stepName)
         let item = CanvasItem(name: name, content: content,
                               center: canvasPoint(fromViewport: p), size: CGSize(width: 1, height: 1))
         items.append(item)
@@ -217,27 +364,33 @@ final class CanvasModel {
                 items[i].size = CGSize(width: 140, height: 140)   // Klick = Standardgröße
             }
         }
+        commitStep()
         setTool(.select)
     }
 
+    /// Color pickers and steppers fire many times per second: one step until a short pause.
     func updateAppearance(_ id: UUID, _ change: (inout Appearance) -> Void) {
         guard let i = index(of: id) else { return }
-        switch items[i].content {
-        case .shape(let kind, var look):
-            change(&look)
-            items[i].content = .shape(kind, look)
-        case .line(let data, var look):
-            change(&look)
-            items[i].content = .line(data, look)
-        default:
-            break
+        performCoalesced("Change Style", key: "style-\(id)") {
+            switch items[i].content {
+            case .shape(let kind, var look):
+                change(&look)
+                items[i].content = .shape(kind, look)
+            case .line(let data, var look):
+                change(&look)
+                items[i].content = .line(data, look)
+            default:
+                break
+            }
         }
     }
 
     func setArrow(_ id: UUID, _ on: Bool) {
         guard let i = index(of: id), case .line(var data, let look) = items[i].content else { return }
-        data.arrow = on
-        items[i].content = .line(data, look)
+        perform(on ? "Add Arrowhead" : "Remove Arrowhead") {
+            data.arrow = on
+            items[i].content = .line(data, look)
+        }
     }
 
     // MARK: Auswahl
@@ -257,10 +410,12 @@ final class CanvasModel {
     }
 
     func deleteSelection() {
-        items.removeAll { selection.contains($0.id) }
-        selection = []
-        let used = Set(items.compactMap(\.groupID))
-        groups = groups.filter { used.contains($0.key) }
+        perform("Delete") {
+            items.removeAll { selection.contains($0.id) }
+            selection = []
+            let used = Set(items.compactMap(\.groupID))
+            groups = groups.filter { used.contains($0.key) }
+        }
     }
 
     /// Alle Items, die das Auswahlrechteck (Viewport-Koordinaten) berühren.
@@ -285,6 +440,7 @@ final class CanvasModel {
 
     func beginMove(clicked id: UUID, extend: Bool) {
         if editingID != nil && editingID != id { endEditing() }
+        beginStep("Move")               // a plain click changes no item, so it records nothing
         let unit = groupMembers(of: id)
         if extend {
             if selection.contains(id) { selection.subtract(unit) } else { selection.formUnion(unit) }
@@ -397,6 +553,7 @@ final class CanvasModel {
            selection.count > 1, selection.contains(id) {
             selection = groupMembers(of: id)
         }
+        commitStep()
     }
 
     // MARK: Ebenen-Struktur
@@ -493,6 +650,7 @@ final class CanvasModel {
     }
 
     func moveLayer(_ id: UUID, toSlot slot: Int) {
+        beginStep("Reorder Layers"); defer { commitStep() }
         let rows = visibleRows()
         guard let target = dropTarget(dragging: id, slot: slot, rows: rows) else { return }
         var tree = displayTree()
@@ -532,6 +690,7 @@ final class CanvasModel {
     // MARK: Gruppen
 
     func groupSelection() {
+        beginStep("Group"); defer { commitStep() }
         guard selection.count >= 2 else { return }
         let tree = displayTree()
 
@@ -572,6 +731,7 @@ final class CanvasModel {
     }
 
     func ungroupSelection() {
+        beginStep("Ungroup"); defer { commitStep() }
         let gids = Set(items.filter { selection.contains($0.id) }.compactMap(\.groupID))
         guard !gids.isEmpty else { return }
         var result: [LayerEntry] = []
@@ -593,6 +753,7 @@ final class CanvasModel {
     func sendToBack() { applyLayerOp(.back) }
 
     private func applyLayerOp(_ op: LayerOp) {
+        beginStep("Change Layer Order"); defer { commitStep() }
         guard !selection.isEmpty else { return }
         var tree = displayTree()
         let sel = selection
@@ -637,6 +798,7 @@ final class CanvasModel {
     // MARK: Ausrichten
 
     func align(_ kind: AlignKind) {
+        beginStep("Align"); defer { commitStep() }
         let sel = items.indices.filter { selection.contains(items[$0].id) }
         guard sel.count >= 2 else { return }
         let box = sel.reduce(CGRect.null) { $0.union(items[$1].frame) }
@@ -655,6 +817,7 @@ final class CanvasModel {
 
     /// Gleichmäßige Abstände zwischen drei oder mehr Items.
     func distribute(horizontal: Bool) {
+        beginStep("Distribute"); defer { commitStep() }
         var sel = items.indices.filter { selection.contains(items[$0].id) }
         guard sel.count >= 3 else { return }
         sel.sort {

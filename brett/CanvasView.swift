@@ -123,9 +123,7 @@ struct CanvasView: View {
             }
         }
         .onDrop(of: [.fileURL], isTargeted: $isTargeted) { providers, location in
-            for (index, provider) in providers.enumerated() {
-                importFileURL(from: provider, near: location, index: index)
-            }
+            importFileURLs(from: providers, near: location)
             return true
         }
         .onPasteCommand(of: [.fileURL, .image, .plainText]) { providers in
@@ -213,36 +211,82 @@ struct CanvasView: View {
 
     // MARK: Import (Drop, Paste, Dialog)
 
-    private func importFileURL(from provider: NSItemProvider, near point: CGPoint, index: Int) {
-        provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { data, _ in
-            guard let data = data as? Data,
-                  let url = URL(dataRepresentation: data, relativeTo: nil) else { return }
-            let shifted = CGPoint(x: point.x + CGFloat(index) * 30, y: point.y + CGFloat(index) * 30)
-            DispatchQueue.main.async {
-                model.addImage(from: url, atViewport: shifted, extend: index > 0)
+    /// Something pasted or dropped, after loading.
+    private enum Imported {
+        case file(URL)
+        case image(NSImage)
+        case text(String)
+    }
+
+    /// Loads all providers first, then adds everything in ONE undo step.
+    /// The index keeps the 30 pt offset per provider, as before.
+    private func importFileURLs(from providers: [NSItemProvider], near point: CGPoint) {
+        Task {
+            var loaded: [(index: Int, url: URL)] = []
+            for (index, provider) in providers.enumerated() {
+                if let url = await Self.loadFileURL(provider) { loaded.append((index, url)) }
+            }
+            model.perform(loaded.count == 1 ? "Add Image" : "Add Images") {
+                for (index, url) in loaded {
+                    model.addImage(from: url, atViewport: Self.shifted(point, index), extend: index > 0)
+                }
             }
         }
     }
 
     private func paste(_ providers: [NSItemProvider]) {
         let base = model.cursor
-        for (index, provider) in providers.enumerated() {
-            let point = CGPoint(x: base.x + CGFloat(index) * 30, y: base.y + CGFloat(index) * 30)
-
-            if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
-                importFileURL(from: provider, near: point, index: 0)
-            } else if provider.canLoadObject(ofClass: NSImage.self) {
-                _ = provider.loadObject(ofClass: NSImage.self) { object, _ in
-                    guard let image = object as? NSImage else { return }
-                    DispatchQueue.main.async {
+        Task {
+            var loaded: [(index: Int, thing: Imported)] = []
+            for (index, provider) in providers.enumerated() {
+                if let thing = await Self.load(provider) { loaded.append((index, thing)) }
+            }
+            model.perform("Paste") {
+                for (index, thing) in loaded {
+                    let point = Self.shifted(base, index)
+                    switch thing {
+                    case .file(let url):
+                        model.addImage(from: url, atViewport: point, extend: index > 0)
+                    case .image(let image):
                         model.addImage(image, name: "Eingefügtes Bild", atViewport: point, extend: index > 0)
+                    case .text(let string):
+                        model.addText(string, atViewport: point)
                     }
                 }
-            } else if provider.canLoadObject(ofClass: String.self) {
-                _ = provider.loadObject(ofClass: String.self) { string, _ in
-                    guard let string, !string.isEmpty else { return }
-                    DispatchQueue.main.async { model.addText(string, atViewport: point) }
+            }
+        }
+    }
+
+    private static func shifted(_ p: CGPoint, _ index: Int) -> CGPoint {
+        CGPoint(x: p.x + CGFloat(index) * 30, y: p.y + CGFloat(index) * 30)
+    }
+
+    // Loading happens on background threads, so these helpers are not tied to the main actor.
+
+    nonisolated private static func load(_ provider: NSItemProvider) async -> Imported? {
+        if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+            return await loadFileURL(provider).map { .file($0) }
+        } else if provider.canLoadObject(ofClass: NSImage.self) {
+            return await withCheckedContinuation { cont in
+                _ = provider.loadObject(ofClass: NSImage.self) { object, _ in
+                    cont.resume(returning: (object as? NSImage).map { .image($0) })
                 }
+            }
+        } else if provider.canLoadObject(ofClass: String.self) {
+            return await withCheckedContinuation { cont in
+                _ = provider.loadObject(ofClass: String.self) { string, _ in
+                    guard let string, !string.isEmpty else { return cont.resume(returning: nil) }
+                    cont.resume(returning: .text(string))
+                }
+            }
+        }
+        return nil
+    }
+
+    nonisolated private static func loadFileURL(_ provider: NSItemProvider) async -> URL? {
+        await withCheckedContinuation { cont in
+            provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { data, _ in
+                cont.resume(returning: (data as? Data).flatMap { URL(dataRepresentation: $0, relativeTo: nil) })
             }
         }
     }
@@ -256,10 +300,12 @@ struct CanvasView: View {
         panel.begin { response in
             guard response == .OK else { return }
             let c = model.viewportCenter
-            for (i, url) in panel.urls.enumerated() {
-                model.addImage(from: url,
-                               atViewport: CGPoint(x: c.x + CGFloat(i) * 30, y: c.y + CGFloat(i) * 30),
-                               extend: i > 0)
+            model.perform(panel.urls.count == 1 ? "Add Image" : "Add Images") {
+                for (i, url) in panel.urls.enumerated() {
+                    model.addImage(from: url,
+                                   atViewport: CGPoint(x: c.x + CGFloat(i) * 30, y: c.y + CGFloat(i) * 30),
+                                   extend: i > 0)
+                }
             }
         }
     }
