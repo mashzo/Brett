@@ -55,10 +55,8 @@ struct LayersPanel: View {
     var body: some View {
         let rows = model.visibleRows()
 
+        // Header and collapsing come from `SidebarPanel`.
         VStack(spacing: 0) {
-            header
-            Divider()
-
             ScrollView {
                 ZStack(alignment: .topLeading) {
                     // Bewusst kein LazyVStack: die angefasste Zeile muss beim Scrollen am Leben bleiben.
@@ -106,23 +104,8 @@ struct LayersPanel: View {
                 .allowsHitTesting(false)
             }
         }
-        .frame(width: 250)
         .background(Color(nsColor: .controlBackgroundColor))
         .onReceive(ticker) { _ in autoscrollTick() }
-    }
-
-    private var header: some View {
-        HStack {
-            Text("Ebenen").font(.headline)
-            Spacer()
-            Text("\(model.items.count)").foregroundStyle(.secondary)
-            Button { model.showLayers = false } label: {
-                Image(systemName: "chevron.right.2")
-            }
-            .buttonStyle(.plain)
-            .help("Ebenen einklappen (⌥⌘L)")
-        }
-        .padding(10)
     }
 
     // MARK: Zeilen
@@ -133,6 +116,9 @@ struct LayersPanel: View {
 
         rowContent(row, selected: isRowSelected(row))
             .opacity(dimmed ? 0.3 : 1)
+            // Full name on hover. SwiftUI's .help did not show up here (the row's gestures
+            // swallow it), so a native AppKit tooltip is laid over the row instead.
+            .overlay(HoverToolTip(text: rowName(row)))
             .onTapGesture { tapRow(row) }
             .gesture(dragGesture(row, index: index))
     }
@@ -151,7 +137,7 @@ struct LayersPanel: View {
                 Image(systemName: "folder")
                     .frame(width: 28, height: 28)
                     .foregroundStyle(.secondary)
-                Text(model.groups[row.id]?.name ?? "Gruppe").lineLimit(1)
+                Text(model.groups[row.id]?.name ?? "Group").lineLimit(1)
                 Spacer()
                 Text("\(model.members(ofGroup: row.id).count)")
                     .font(.caption)
@@ -170,6 +156,11 @@ struct LayersPanel: View {
         .frame(height: rowH)
         .background(selected ? Color.accentColor.opacity(0.2) : Color.clear)
         .contentShape(Rectangle())
+    }
+
+    private func rowName(_ row: LayerRow) -> String {
+        if row.isGroup { return model.groups[row.id]?.name ?? "Group" }
+        return model.item(row.id)?.displayName ?? ""
     }
 
     private func isRowSelected(_ row: LayerRow) -> Bool {

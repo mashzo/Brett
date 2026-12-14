@@ -14,6 +14,10 @@ struct CanvasView: View {
     @State private var marqueeBase: Set<UUID> = []
     @State private var panStart: CGPoint?
     @State private var drawingID: UUID?
+    @State private var drawDragged = false
+    /// Falls back to false whenever the tool drag ends, even if it was cancelled
+    /// and `onEnded` never ran. Then the drag is finished from `onChange`.
+    @GestureState private var toolDragActive = false
     @State private var monitorInstalled = false
     @State private var isTargeted = false
     @FocusState private var canvasFocused: Bool
@@ -26,24 +30,34 @@ struct CanvasView: View {
     var body: some View {
         HStack(spacing: 0) {
             canvas
-            if model.showLayers {
-                Divider()
+            // Order: canvas | History (later + Properties) | Layers.
+            // Each panel collapses to a narrow tab with its name and can be resized when open.
+            SidebarPanel(title: String(localized: "History"), count: model.history.steps.count,
+                         shortcut: "⌘Y",
+                         isExpanded: Binding(get: { model.historyExpanded },
+                                             set: { model.historyExpanded = $0 }),
+                         widthKey: "historySidebarWidth") {
+                HistoryPanel(model: model)
+            }
+            SidebarPanel(title: String(localized: "Layers"), count: model.items.count,
+                         shortcut: "⌘L",
+                         isExpanded: Binding(get: { model.layersExpanded },
+                                             set: { model.layersExpanded = $0 }),
+                         widthKey: "layersSidebarWidth") {
                 LayersPanel(model: model)
             }
         }
-        .preferredColorScheme(.light)   // Zeile löschen, falls die App dem System-Modus folgen soll
+        // Smooth open/close of the panels, however they are toggled (click, menu, shortcut).
+        .animation(.easeInOut(duration: 0.25), value: model.historyExpanded)
+        .animation(.easeInOut(duration: 0.25), value: model.layersExpanded)
+        .preferredColorScheme(.light)   // remove this line if the app should follow the system appearance
         .toolbar {
             ToolbarItemGroup {
                 Toggle(isOn: Binding(get: { model.snapToGrid }, set: { model.snapToGrid = $0 })) {
-                    Label("Am Raster einrasten", systemImage: "grid")
+                    Label("Snap to Grid", systemImage: "grid")
                 }
                 .toggleStyle(.button)
-                .help("Am Raster einrasten (⌘')")
-
-                Button { model.showLayers.toggle() } label: {
-                    Label("Ebenen", systemImage: "sidebar.right")
-                }
-                .help("Ebenen ein-/ausblenden (⌥⌘L)")
+                .help("Snap to Grid (⌘')")
             }
         }
     }
@@ -140,6 +154,7 @@ struct CanvasView: View {
             // Clear it so ⌘Z in the next text field never reaches a field that is gone.
             windowUndoManager?.removeAllActions()
         }
+        .onChange(of: toolDragActive) { _, active in if !active { finishToolDrag() } }
         .onAppear { installEventMonitor() }
     }
 
@@ -185,7 +200,9 @@ struct CanvasView: View {
 
     private var toolGesture: some Gesture {
         DragGesture(minimumDistance: 0, coordinateSpace: .named("viewport"))
+            .updating($toolDragActive) { _, active, _ in active = true }
             .onChanged { value in
+                drawDragged = hypot(value.translation.width, value.translation.height) > 3
                 let tool = model.effectiveTool
                 if tool == .pan {
                     if panStart == nil { panStart = model.offset }
@@ -204,13 +221,19 @@ struct CanvasView: View {
                 }
             }
             .onEnded { value in
-                if let id = drawingID {
-                    let dragged = hypot(value.translation.width, value.translation.height) > 3
-                    model.finishDraw(id, tool: model.effectiveTool, dragged: dragged)
-                }
-                drawingID = nil
-                panStart = nil
+                drawDragged = hypot(value.translation.width, value.translation.height) > 3
+                finishToolDrag()
             }
+    }
+
+    /// Runs on a normal end and when the drag was cancelled (see `toolDragActive`).
+    private func finishToolDrag() {
+        if let id = drawingID {
+            model.finishDraw(id, tool: model.effectiveTool, dragged: drawDragged)
+        }
+        drawingID = nil
+        panStart = nil
+        drawDragged = false
     }
 
     // MARK: Import (Drop, Paste, Dialog)
@@ -252,7 +275,7 @@ struct CanvasView: View {
                     case .file(let url):
                         model.addImage(from: url, atViewport: point, extend: index > 0)
                     case .image(let image):
-                        model.addImage(image, name: "Eingefügtes Bild", atViewport: point, extend: index > 0)
+                        model.addImage(image, name: "Pasted Image", atViewport: point, extend: index > 0)
                     case .text(let string):
                         model.addText(string, atViewport: point)
                     }
@@ -385,8 +408,8 @@ struct CanvasView: View {
     private var hud: some View {
         HStack(spacing: 10) {
             Text("\(Int(model.zoom * 100)) %")
-            Text("\(model.items.count) Elemente")
-            Button("Zurücksetzen") {
+            Text("\(model.items.count) items")
+            Button("Reset") {
                 model.zoom = 1
                 model.offset = .zero
             }

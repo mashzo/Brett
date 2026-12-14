@@ -302,6 +302,34 @@ struct UndoStepTests {
         #expect(rec.names == ["Move", "Delete"])
     }
 
+    /// Bug: the double-click that starts editing also began a move whose end never arrived.
+    /// The next real drag then skipped recording its "Move".
+    @Test func doubleClickToEditDoesNotSwallowTheNextMove() {
+        let (model, rec) = makeModel()
+        let id = model.items[0].id
+        model.beginMove(clicked: id, extend: false)      // press of the double-click, never ended
+        model.beginEditing(id)
+        #expect(!model.isMoving)
+        model.setText("Hello", for: id)
+        model.endEditing()
+
+        model.beginMove(clicked: id, extend: false)      // a normal drag afterwards
+        model.updateMove(screenTranslation: CGSize(width: 100, height: 0))
+        model.endMove(clicked: id)
+        #expect(rec.names == ["Typing", "Move"])
+    }
+
+    @Test func textLayerNameIsTheFullTextOnOneLine() {
+        let (model, _) = makeModel()
+        let id = model.items[0].id
+        let long = String(repeating: "word ", count: 20) + "\nsecond line"
+        model.setText(long, for: id)
+        let name = model.item(id)?.displayName ?? ""
+        #expect(name.hasSuffix("word second line"))
+        #expect(!name.contains("\n"))
+        #expect(name.count > 28)
+    }
+
     // MARK: Rapid repeats (color picker, stepper)
 
     @Test func styleChangesAreMergedUntilCommitted() {
@@ -420,7 +448,7 @@ struct UndoRedoTests {
         for i in 0..<3 {
             model.addText("T\(i)", atViewport: CGPoint(x: 100 + i * 300, y: 100 + i * 50))
         }
-        model.undoManager.removeAllActions()
+        model.clearHistory()
         return model
     }
 
@@ -432,11 +460,11 @@ struct UndoRedoTests {
         let after = model.documentState
 
         #expect(model.canUndo)
-        #expect(model.undoManager.undoActionName == "Align")
+        #expect(model.history.undoName == "Align")
         model.undo()
         #expect(model.documentState == before)
         #expect(model.canRedo)
-        #expect(model.undoManager.redoActionName == "Align")
+        #expect(model.history.redoName == "Align")
         model.redo()
         #expect(model.documentState == after)
     }
@@ -524,5 +552,81 @@ struct UndoRedoTests {
         #expect(model.documentState == start)
         while model.canRedo { model.redo() }
         #expect(model.documentState == end)
+    }
+}
+
+// MARK: - History panel (list of steps, jumping)
+
+@MainActor
+struct HistoryTests {
+
+    /// Three text items, empty history; then three named steps: Align, Group, Delete.
+    private func makeModel() -> CanvasModel {
+        let model = CanvasModel()
+        for i in 0..<3 {
+            model.addText("T\(i)", atViewport: CGPoint(x: 100 + i * 300, y: 100 + i * 50))
+        }
+        model.clearHistory()
+        model.selection = Set(model.items.map(\.id))
+        model.align(.top)
+        model.groupSelection()
+        model.selection = [model.items[0].id]
+        model.deleteSelection()
+        return model
+    }
+
+    @Test func listsStepsInOrder() {
+        let model = makeModel()
+        #expect(model.history.steps.map(\.name) == ["Align", "Group", "Delete"])
+        #expect(model.history.position == 3)
+    }
+
+    @Test func undoMovesThePositionAndKeepsTheStep() {
+        let model = makeModel()
+        model.undo()
+        #expect(model.history.position == 2)
+        #expect(model.history.steps.count == 3)     // still listed, shown dimmed
+        model.redo()
+        #expect(model.history.position == 3)
+    }
+
+    @Test func jumpBackAndForward() throws {
+        let model = makeModel()
+        let end = model.documentState
+        let firstStep = try #require(model.history.steps.first)
+
+        model.jumpInHistory(to: nil)                // "Start"
+        #expect(model.history.position == 0)
+        let start = model.documentState
+
+        model.jumpInHistory(to: firstStep.id)       // right after "Align"
+        #expect(model.history.position == 1)
+
+        model.jumpInHistory(to: model.history.steps.last?.id)
+        #expect(model.history.position == 3)
+        #expect(model.documentState == end)
+
+        model.jumpInHistory(to: nil)
+        #expect(model.documentState == start)
+    }
+
+    @Test func newActionAfterJumpDropsUndoneSteps() throws {
+        let model = makeModel()
+        let firstStep = try #require(model.history.steps.first)
+        model.jumpInHistory(to: firstStep.id)
+        model.selection = Set(model.items.map(\.id))
+        model.align(.left)
+        #expect(model.history.steps.map(\.name) == ["Align", "Align"])
+        #expect(model.history.position == 2)
+        #expect(!model.canRedo)
+    }
+
+    @Test func menuTitlesUseTheStepNames() {
+        let model = makeModel()
+        #expect(model.undoMenuTitle.contains("Delete"))
+        model.undo()
+        #expect(model.redoMenuTitle.contains("Delete"))
+        model.clearHistory()
+        #expect(!model.canUndo && !model.canRedo)
     }
 }

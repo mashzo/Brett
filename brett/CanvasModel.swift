@@ -19,7 +19,9 @@ final class CanvasModel {
     var lastLineTool: Tool = .line
     var lastShapeTool: Tool = .rectangle
     var snapToGrid = false
-    var showLayers = true
+    // Sidebar panels: expanded or collapsed to a narrow tab (UI state, not part of the board).
+    var layersExpanded = true
+    var historyExpanded = false
 
     // Kamera: bildschirmPunkt = canvasPunkt * zoom + offset
     var offset: CGPoint = .zero
@@ -38,14 +40,9 @@ final class CanvasModel {
     @ObservationIgnored private var resizeStart: (id: UUID, size: CGSize, center: CGPoint)?
     @ObservationIgnored private var groupCounter = 0
 
-    /// Undo history of the board (separate from the window's, which text fields use while typing).
-    @ObservationIgnored let undoManager: UndoManager = {
-        let manager = UndoManager()
-        manager.groupsByEvent = false     // each step is its own group, even two in the same event
-        return manager
-    }()
-    /// Changes whenever the history changes, so the Edit menu refreshes its titles.
-    private(set) var undoRevision = 0
+    /// Undo history of the board (separate from the window's UndoManager, which text fields
+    /// use while typing). Observed: the Edit menu and the History panel read it.
+    private(set) var history = UndoHistory()
 
     /// Also called once per finished undo step (used by the tests to watch the steps).
     @ObservationIgnored var onCommit: ((DocumentChange, String) -> Void)?
@@ -159,49 +156,56 @@ final class CanvasModel {
         guard let change = DocumentChange(from: step.before, to: documentState,
                                           selectionBefore: step.selectionBefore,
                                           selectionAfter: selection) else { return }
-        undoManager.beginUndoGrouping()
-        registerUndo(change.inverted, name: step.name)
-        undoManager.endUndoGrouping()
-        undoRevision += 1
+        history.record(change, name: step.name)
         onCommit?(change, step.name)
     }
 
     // MARK: Undo / Redo
 
-    var canUndo: Bool { _ = undoRevision; return undoManager.canUndo }
-    var canRedo: Bool { _ = undoRevision; return undoManager.canRedo }
-    /// "Undo Move" etc., localized by the system.
-    var undoMenuTitle: String { _ = undoRevision; return undoManager.undoMenuItemTitle }
-    var redoMenuTitle: String { _ = undoRevision; return undoManager.redoMenuItemTitle }
+    var canUndo: Bool { history.canUndo }
+    var canRedo: Bool { history.canRedo }
+    /// "Undo Move" etc. for the Edit menu.
+    var undoMenuTitle: String {
+        history.undoName.map { String(localized: "Undo \($0)") } ?? String(localized: "Undo")
+    }
+    var redoMenuTitle: String {
+        history.redoName.map { String(localized: "Redo \($0)") } ?? String(localized: "Redo")
+    }
 
     func undo() {
         finishOpenWork()                 // e.g. text typed so far: undo that first
-        guard undoManager.canUndo else { return }
-        undoManager.undo()
-        undoRevision += 1
+        if let change = history.stepBack() { apply(change) }
     }
 
     func redo() {
         finishOpenWork()                 // a pending change is new work and clears redo, as usual
-        guard undoManager.canRedo else { return }
-        undoManager.redo()
-        undoRevision += 1
+        if let change = history.stepForward() { apply(change) }
+    }
+
+    /// History panel click: show the board right after `stepID` (nil = "Start", before all steps).
+    func jumpInHistory(to stepID: UUID?) {
+        finishOpenWork()                 // may record a pending change, which drops undone steps
+        let target: Int
+        if let stepID {
+            guard let i = history.steps.firstIndex(where: { $0.id == stepID }) else { return }
+            target = i + 1
+        } else {
+            target = 0
+        }
+        while history.position > target, let change = history.stepBack() { apply(change) }
+        while history.position < target, let change = history.stepForward() { apply(change) }
+    }
+
+    /// Forgets all steps (e.g. after loading a board). The board itself stays as it is.
+    func clearHistory() {
+        finishOpenWork()
+        history.removeAll()
     }
 
     private func finishOpenWork() {
         endEditing()
         forgetUnfinishedGesture()
         commitPendingChanges()
-    }
-
-    /// Registers `change` as the action that undoes (or, while undoing, redoes) the current state.
-    /// Running it registers its own inverse, which is how redo works.
-    private func registerUndo(_ change: DocumentChange, name: String) {
-        undoManager.registerUndo(withTarget: self) { model in
-            model.apply(change)
-            model.registerUndo(change.inverted, name: name)
-        }
-        undoManager.setActionName(name)
     }
 
     // MARK: Koordinaten und Raster
@@ -275,6 +279,9 @@ final class CanvasModel {
 
     /// Double-click on a text item.
     func beginEditing(_ id: UUID) {
+        // The double-click's second press also starts a move; that drag may never report
+        // its end. Close it here, otherwise the next real drag would not be recorded.
+        forgetUnfinishedGesture()
         commitPendingChanges()
         endEditing()
         editingID = id
@@ -363,13 +370,13 @@ final class CanvasModel {
             var look = Appearance()
             look.lineWidth = 3
             content = .line(LineData(startUnit: .zero, endUnit: CGPoint(x: 1, y: 1), arrow: false), look)
-            name = "Linie"
+            name = "Line"
             stepName = "Draw Line"
         case .arrow:
             var look = Appearance()
             look.lineWidth = 3
             content = .line(LineData(startUnit: .zero, endUnit: CGPoint(x: 1, y: 1), arrow: true), look)
-            name = "Pfeil"
+            name = "Arrow"
             stepName = "Draw Arrow"
         default:
             let kind = tool.shapeKind ?? .rectangle
@@ -779,7 +786,7 @@ final class CanvasModel {
             }
         }
         groupCounter += 1
-        groups[gid] = ItemGroup(name: "Gruppe \(groupCounter)")
+        groups[gid] = ItemGroup(name: "Group \(groupCounter)")
         rebuild(from: result)
     }
 

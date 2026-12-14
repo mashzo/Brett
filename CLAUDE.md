@@ -41,10 +41,13 @@ Source files (all in `brett/`, a folder synced with Xcode, so new files there ar
 | `SelectionBars.swift` | Align bar and style bar |
 | `ToolPalette.swift` | Tool palette on the left |
 | `LayersPanel.swift` | Layers panel with drag-reorder, autoscroll, thumbnails |
+| `UndoHistory.swift` | `UndoHistory`: list of undo steps plus current position (feeds Edit menu and History panel) |
+| `HistoryPanel.swift` | History panel: one line per step, newest at the top, click to jump, undone steps dimmed |
+| `Sidebar.swift` | `SidebarPanel`: right-hand panel container (header, collapse to a vertical name tab, animated, width dragged at its left edge and remembered); `VerticalText`; `HoverToolTip` (native tooltip for truncated rows) |
 
-Tests: `brettTests/brettTests.swift` (target `brettTests`, Swift Testing), 42 tests.
+Tests: `brettTests/brettTests.swift` (target `brettTests`, Swift Testing), 49 tests.
 
-Implemented: infinite canvas with pan/zoom (trackpad, pinch, ⌘+scroll), image drop/paste/file dialog, text items (TextEditor), shapes (rect, rounded rect, ellipse, triangle), lines and arrows, marquee selection, multi-move, resize handle, snapping to other items (guides) and optional snap-to-grid, align/distribute bar, z-order commands, groups (⌘G / ⇧⌘G), undo/redo (⌘Z / ⇧⌘Z), layers panel with drag-reorder and variable-speed autoscroll, dot grid, light background, tool palette (V select, H hand, T text, L line, A arrow, R rect, O ellipse, Space = temporary hand, Esc = select).
+Implemented: infinite canvas with pan/zoom (trackpad, pinch, ⌘+scroll), image drop/paste/file dialog, text items (TextEditor), shapes (rect, rounded rect, ellipse, triangle), lines and arrows, marquee selection, multi-move, resize handle, snapping to other items (guides) and optional snap-to-grid, align/distribute bar, z-order commands, groups (⌘G / ⇧⌘G), undo/redo (⌘Z / ⇧⌘Z), history panel (⌘Y), layers panel (⌘L) with drag-reorder and variable-speed autoscroll, resizable sidebars, dot grid, light background, tool palette (V select, H hand, T text, L line, A arrow, R rect, O ellipse, Space = temporary hand, Esc = select).
 
 **Not implemented yet:** saving/loading, thumbnails/LOD, export, link/portal feature, typography, collaboration.
 
@@ -56,26 +59,33 @@ Implemented: infinite canvas with pan/zoom (trackpad, pinch, ⌘+scroll), image 
 - **Camera:** `screen = canvas * zoom + offset`. Items store positions/sizes in canvas coordinates. Gestures use the named coordinate space `"viewport"` and divide by `zoom`.
 - Separate **document state** (items, groups, boards) from **ephemeral UI state** (selection, camera, tool, hover). Only document state will be saved or synced.
 - Make the canvas a **reusable component** (it will be embedded small for portals).
+- **Sidebars:** window layout is canvas | History (later + Properties) | Layers. Each panel is wrapped in `SidebarPanel` and collapses on its own to a narrow tab showing only its vertical name (click the title to collapse, the tab to expand; animated). History starts collapsed, Layers expanded. Expanded width 200–500 pt, default 250 pt, stored per sidebar in UserDefaults via `@AppStorage`; UI state, not part of the board). Shortcuts: ⌘L Layers, ⌘Y History, ⌘I reserved for Properties.
 - Undo steps are done and are **before/after records** (`DocumentChange`). Real-time collaboration (planned work item 8) may need actual operations on top; we decide that when we get there.
 
 ## Undo/Redo
 
 - **Rule:** every document change goes through a `CanvasModel` method and runs inside a step (`perform`, `beginStep`/`commitStep`, `performCoalesced`). Never mutate `model.items` / `model.groups` directly from a view. Every new action needs a unit test.
-- The model keeps its **own undo history** (`CanvasModel.undoManager`, separate from the window's). Each user action is one named step (transaction); redo works because each undo registers its own reverse.
+- The model keeps its **own undo history** (`CanvasModel.history`, an `UndoHistory`: list of steps + current position; not Apple's `UndoManager`, which cannot list its steps). Each user action is one named step (transaction). Undo applies the step inverted and moves the position back; redo applies it again. Steps after the position are undone; a new step drops them.
 - A step is stored as a `DocumentChange`: before/after of only the touched items, layer order and groups only if they changed, plus selection before/after. A step that changes nothing in the document is not recorded (e.g. selecting, a click without drag).
 - One drag (move, resize, draw) = one step. Several images dropped or pasted at once = one step.
 - **Merge window 0.6 s:** repeated style changes of the same item (color picker or stepper drags) are one step until 0.6 s pass without a change. Typing is one step per editing session (until editing ends or another action runs), not time-based. ⌘Z first closes any open step (style change or typing), then undoes it, so nothing is lost or skipped.
-- **No limit** on the number of undo steps (`levelsOfUndo` is not set). Steps keep deleted images in memory.
+- **No limit** on the number of undo steps (`UndoHistory` keeps all of them). Steps keep deleted images in memory.
 - Undo restores the selection from before the step.
-- Edit menu shows the step's name ("Undo Move" etc., localized by the system) and is disabled when there is nothing to undo/redo. While a text item is being edited, ⌘Z / ⇧⌘Z go to the text field (menu items stay enabled); the text field's leftover history is cleared when editing starts or ends.
+- **History panel:** newest step at the top, a "Start" row (board before the first step) at the bottom. Clicking a row jumps there (repeated undo/redo via `jumpInHistory(to:)`).
+- Edit menu shows the step's name ("Undo Move" etc., built in `CanvasModel.undoMenuTitle`) and is disabled when there is nothing to undo/redo. While a text item is being edited, ⌘Z / ⇧⌘Z go to the text field (menu items stay enabled); the text field's leftover history is cleared when editing starts or ends.
 - **Not undoable on purpose:** zoom/pan, tool choice, selection clicks, expanding layers, showing/hiding panels, grid toggle.
-- **Tests:** target `brettTests` (Swift Testing), 42 tests. To run them, select the brettTests scheme, then ⌘U.
+- **Tests:** target `brettTests` (Swift Testing), 49 tests. To run them, select the brettTests scheme, then ⌘U.
 
 ## Planned work (suggested order)
 
-1. **History panel:** a tab next to the layers panel showing a protocol of all steps, including undone (redo) steps, like Photoshop's History. Undone steps appear dimmed. Open question to decide when we plan it: read-only protocol or clickable to jump to a state.
-2. **Properties panel:** a new tab for properties of the selection. The color picker (currently the `StyleBar` with fill, stroke, width, arrow tip) moves into it and gets simplified to match the rest of the board's design. Remove the floating bar once the panel replaces it, after asking.
-   - Both tabs share one right-hand sidebar (Layers / Properties / History): plan the tab container once. Each of 1. and 2. is its own task with a short plan first.
+1. **History panel:** done (clickable, dimmed undone steps, see Undo/Redo).
+2. **Properties panel (⌘I):** properties of the selection, as a collapsible section in the same sidebar as History (stacked, each section collapsible on its own; the sidebar disappears when all are collapsed). The color picker (currently the `StyleBar` with fill, stroke, width, arrow tip) moves into it and gets simplified to match the rest of the board's design. Remove the floating bar once the panel replaces it, after asking. Short plan first.
+   - Later ideas for panels (not now):
+     - A setting to choose "only one panel open at a time" or "several panels open".
+     - Panels rearrangeable (change their order on the right).
+     - A sidebar option to auto-fit its width to the longest line (within the min/max width).
+   - Later idea for the layers panel: multi-select like a file list. With a layer selected, Shift + click (or Shift + hover) on another layer selects everything in between; ⌥⇧ + click adds or removes single layers from the selection.
+   - Later idea for step names (keep them as short as possible): syntax *action · object · filename (if any) · details*, e.g. "Change Rectangle fill color". A step that touches several objects could expand to one line per object.
 3. Persistence: **vault** = normal folder (e.g. in Documents) with projects; each board is a readable **JSON** file (`*.board.json`, schema version field), assets in `assets/` named by content hash. Cross-board links by UUID. Use security-scoped bookmarks if sandboxed.
 4. Performance: downsampled thumbnails (ImageIO), async loading off the main thread, disk cache, level of detail by zoom, draw only visible items. AppKit/Core Animation canvas only if still needed.
 5. Links and portal preview, presentation frames.
@@ -86,11 +96,14 @@ Implemented: infinite canvas with pan/zoom (trackpad, pinch, ⌘+scroll), image 
 ## Conventions
 
 - English identifiers and comments. UI strings: English base language with German translation via a **String Catalog** (`Localizable.xcstrings`). Do not hard-code new user-facing strings without localization.
-  - Known exception (to-do): the undo step names ("Move", "Align", …) in `CanvasModel.swift` and `CanvasView.swift` are hard-coded English and appear in the Edit menu. Small job: wrap them so they show up in `Localizable.xcstrings` and add the German translations. (The String Catalog does not exist yet.)
+  - Known exception (to-do): the undo step names ("Move", "Align", …) in `CanvasModel.swift` and `CanvasView.swift` are hard-coded English and appear in the Edit menu. Small job: wrap them so they show up in `Localizable.xcstrings` and add the German translations. (The String Catalog does not exist yet.) Same for the English History strings ("History", "Start", "Show/Hide History", "Undo …"/"Redo …"), which currently sit next to older German UI strings.
+- **UI language is English for now**; German is added at the end as a language option.
+- **No icons for now:** the user designs their own icons later. Don't add new SF Symbols to the UI; panels use text (title / vertical name tab) instead of icon buttons. Existing symbols (tool palette, layer thumbnails, grid toggle) stay until the custom set exists.
 - Prefer small, focused types and files. Propose splitting large files before adding big features.
 - Avoid force unwraps. Handle failure cases (missing files, unreadable images).
 - Keep SwiftUI views small; no heavy work in `body`.
 - File dialogs: always `NSOpenPanel.begin { }`, never `runModal()`.
+- Keyboard shortcuts: do not reuse macOS-wide ones, e.g. ⌘H (hide app), ⌥⌘H (hide others), ⌘P (print, needed later for PDF export), ⌘Q, ⌘W, ⌘M. ⌘I is free for Properties (no italic shortcut planned; typography gets its own tools).
 
 ## Working agreement for agents
 
@@ -109,6 +122,8 @@ Implemented: infinite canvas with pan/zoom (trackpad, pinch, ⌘+scroll), image 
 - App Sandbox needs *File Access → User Selected File: Read Only* to open dropped/selected files.
 - The layers panel intentionally uses `VStack`, not `LazyVStack`: the row being dragged must stay alive while the list autoscrolls.
 - SwiftUI's scroll-position preference can be stale on macOS; read the scroll position from the `NSScrollView` instead.
+- A drag gesture can be **cancelled** (e.g. when a double-click wins) and then `onEnded` never runs. Finish drags also when a `@GestureState` flag falls back to false (see `ItemView`, `CanvasView.toolGesture`), otherwise the next drag is not recorded as an undo step.
+- `.help(...)` tooltips don't show on rows that carry gestures (layers/history lists). Use `HoverToolTip` (AppKit tooltip overlay that lets clicks through).
 - `TextEditor` for text items so Enter inserts a line break (a plain `TextField` selects/commits).
 
 ## Definition of done

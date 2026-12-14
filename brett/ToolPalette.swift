@@ -10,29 +10,29 @@ struct ToolPalette: View {
 
     var body: some View {
         VStack(spacing: 6) {
-            toolButton(.select, "cursorarrow", "Auswahl (V)")
-            toolButton(.pan, "hand.raised", "Verschieben (H) – oder Leertaste halten")
+            toolButton(.select, "cursorarrow", "Select (V)")
+            toolButton(.pan, "hand.raised", "Hand (H) – or hold Space")
 
             Divider().frame(width: 22)
 
             Menu {
-                Button { onNewImage() } label: { Label("Neues Bild …", systemImage: "photo") }
+                Button { onNewImage() } label: { Label("New Image …", systemImage: "photo") }
                 Button { model.addText(atViewport: model.viewportCenter) } label: {
-                    Label("Neuer Text", systemImage: "textformat")
+                    Label("New Text", systemImage: "textformat")
                 }
             } label: {
                 Image(systemName: "plus.square.on.square")
             }
             .menuStyle(.borderlessButton)
             .fixedSize()
-            .help("Neu hinzufügen")
+            .help("Add New")
 
             Divider().frame(width: 22)
 
             // Linie / Pfeil: Klick auf das Symbol = zuletzt gewähltes Werkzeug, Pfeil daneben = Auswahl
             Menu {
-                Button { model.setTool(.line) } label: { Label("Linie (L)", systemImage: "line.diagonal") }
-                Button { model.setTool(.arrow) } label: { Label("Pfeil (A)", systemImage: "arrow.up.right") }
+                Button { model.setTool(.line) } label: { Label("Line (L)", systemImage: "line.diagonal") }
+                Button { model.setTool(.arrow) } label: { Label("Arrow (A)", systemImage: "arrow.up.right") }
             } label: {
                 Image(systemName: model.lastLineTool == .arrow ? "arrow.up.right" : "line.diagonal")
             } primaryAction: {
@@ -41,7 +41,7 @@ struct ToolPalette: View {
             .menuStyle(.borderlessButton)
             .fixedSize()
             .background(highlight(model.tool == .line || model.tool == .arrow))
-            .help("Linie und Pfeil")
+            .help("Line and Arrow")
 
             // Formen
             Menu {
@@ -56,7 +56,7 @@ struct ToolPalette: View {
             .menuStyle(.borderlessButton)
             .fixedSize()
             .background(highlight(model.tool.shapeKind != nil))
-            .help("Formen (R = Rechteck, O = Ellipse)")
+            .help("Shapes (R = Rectangle, O = Ellipse)")
         }
         .padding(.vertical, 8)
         .padding(.horizontal, 6)

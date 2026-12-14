@@ -10,6 +10,14 @@ struct ItemView: View {
 
     @FocusState private var textFocused: Bool
 
+    // A drag can be cancelled by the system (e.g. when a double-click wins), and then
+    // `onEnded` never runs. @GestureState always falls back to false when the gesture ends
+    // for any reason, so watching it lets us finish the move/resize in every case.
+    @GestureState private var moveActive = false
+    @GestureState private var resizeActive = false
+    @State private var moveBegun = false
+    @State private var resizeBegun = false
+
     var body: some View {
         if let i = model.index(of: id) {
             let item = model.items[i]
@@ -39,17 +47,19 @@ struct ItemView: View {
                     }
                 )
                 .contextMenu {
-                    Button("In den Vordergrund") { model.select(id); model.bringToFront() }
-                    Button("Eine Ebene nach vorne") { model.select(id); model.bringForward() }
-                    Button("Eine Ebene nach hinten") { model.select(id); model.sendBackward() }
-                    Button("In den Hintergrund") { model.select(id); model.sendToBack() }
+                    Button("Bring to Front") { model.select(id); model.bringToFront() }
+                    Button("Bring Forward") { model.select(id); model.bringForward() }
+                    Button("Send Backward") { model.select(id); model.sendBackward() }
+                    Button("Send to Back") { model.select(id); model.sendToBack() }
                     Divider()
-                    Button("Gruppieren") { model.groupSelection() }
-                    Button("Gruppierung aufheben") { model.select(id); model.ungroupSelection() }
+                    Button("Group") { model.groupSelection() }
+                    Button("Ungroup") { model.select(id); model.ungroupSelection() }
                     Divider()
-                    Button("Löschen", role: .destructive) { model.select(id); model.deleteSelection() }
+                    Button("Delete", role: .destructive) { model.select(id); model.deleteSelection() }
                 }
-                .position(item.center)   // NACH den Gesten, sonst fängt das Item alle Klicks ab
+                .onChange(of: moveActive) { _, active in if !active { finishMove() } }
+                .onChange(of: resizeActive) { _, active in if !active { finishResize() } }
+                .position(item.center)   // AFTER the gestures, otherwise the item swallows all clicks
         }
     }
 
@@ -109,14 +119,29 @@ struct ItemView: View {
 
     private var moveGesture: some Gesture {
         DragGesture(minimumDistance: 0, coordinateSpace: .named("viewport"))
+            .updating($moveActive) { _, active, _ in active = true }
             .onChanged { value in
                 guard model.editingID != id, model.effectiveTool == .select else { return }
-                if !model.isMoving {
+                if !moveBegun {
+                    moveBegun = true
                     model.beginMove(clicked: id, extend: NSEvent.modifierFlags.contains(.shift))
                 }
                 model.updateMove(screenTranslation: value.translation)
             }
-            .onEnded { _ in model.endMove(clicked: id) }
+            .onEnded { _ in finishMove() }
+    }
+
+    /// Called on a normal end and on a cancelled drag; only the first call does something.
+    private func finishMove() {
+        guard moveBegun else { return }
+        moveBegun = false
+        model.endMove(clicked: id)
+    }
+
+    private func finishResize() {
+        guard resizeBegun else { return }
+        resizeBegun = false
+        model.endResize()
     }
 
     private func resizeHandle(for item: CanvasItem) -> some View {
@@ -127,11 +152,15 @@ struct ItemView: View {
             .scaleEffect(1 / model.zoom)   // bleibt auf dem Bildschirm immer gleich groß
             .gesture(
                 DragGesture(minimumDistance: 0, coordinateSpace: .named("viewport"))
+                    .updating($resizeActive) { _, active, _ in active = true }
                     .onChanged { value in
-                        if !model.isResizing { model.beginResize(id) }
+                        if !resizeBegun {
+                            resizeBegun = true
+                            model.beginResize(id)
+                        }
                         model.updateResize(screenTranslation: value.translation)
                     }
-                    .onEnded { _ in model.endResize() }
+                    .onEnded { _ in finishResize() }
             )
     }
 }

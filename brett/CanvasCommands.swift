@@ -8,7 +8,7 @@ struct CanvasCommands: Commands {
     let model: CanvasModel
 
     var body: some Commands {
-        // Our own Undo/Redo: the board has its own history (CanvasModel.undoManager).
+        // Our own Undo/Redo: the board has its own history (CanvasModel.history).
         // While a text field is being edited, ⌘Z goes to the text field as usual.
         CommandGroup(replacing: .undoRedo) {
             Button(model.editingID != nil ? String(localized: "Undo") : model.undoMenuTitle) {
@@ -26,38 +26,40 @@ struct CanvasCommands: Commands {
             .disabled(model.editingID == nil && !model.canRedo)
         }
 
-        CommandMenu("Anordnen") {
-            Button("In den Vordergrund") { model.bringToFront() }
+        CommandMenu("Arrange") {
+            Button("Bring to Front") { model.bringToFront() }
                 .keyboardShortcut("]", modifiers: [.command, .option])
-            Button("Eine Ebene nach vorne") { model.bringForward() }
+            Button("Bring Forward") { model.bringForward() }
                 .keyboardShortcut("]", modifiers: .command)
-            Button("Eine Ebene nach hinten") { model.sendBackward() }
+            Button("Send Backward") { model.sendBackward() }
                 .keyboardShortcut("[", modifiers: .command)
-            Button("In den Hintergrund") { model.sendToBack() }
+            Button("Send to Back") { model.sendToBack() }
                 .keyboardShortcut("[", modifiers: [.command, .option])
             Divider()
-            Button("Gruppieren") { model.groupSelection() }
+            Button("Group") { model.groupSelection() }
                 .keyboardShortcut("g", modifiers: .command)
-            Button("Gruppierung aufheben") { model.ungroupSelection() }
+            Button("Ungroup") { model.ungroupSelection() }
                 .keyboardShortcut("g", modifiers: [.command, .shift])
             Divider()
-            Menu("Ausrichten") {
-                Button("Links") { model.align(.left) }
-                Button("Horizontal zentrieren") { model.align(.centerX) }
-                Button("Rechts") { model.align(.right) }
+            Menu("Align") {
+                Button("Left") { model.align(.left) }
+                Button("Center Horizontally") { model.align(.centerX) }
+                Button("Right") { model.align(.right) }
                 Divider()
-                Button("Oben") { model.align(.top) }
-                Button("Vertikal zentrieren") { model.align(.centerY) }
-                Button("Unten") { model.align(.bottom) }
+                Button("Top") { model.align(.top) }
+                Button("Center Vertically") { model.align(.centerY) }
+                Button("Bottom") { model.align(.bottom) }
             }
-            Button("Horizontal verteilen") { model.distribute(horizontal: true) }
-            Button("Vertikal verteilen") { model.distribute(horizontal: false) }
+            Button("Distribute Horizontally") { model.distribute(horizontal: true) }
+            Button("Distribute Vertically") { model.distribute(horizontal: false) }
         }
 
         CommandGroup(after: .sidebar) {
-            Button("Ebenen ein-/ausblenden") { model.showLayers.toggle() }
-                .keyboardShortcut("l", modifiers: [.command, .option])
-            Button("Am Raster einrasten ein/aus") { model.snapToGrid.toggle() }
+            Button("Show/Hide Layers") { model.layersExpanded.toggle() }
+                .keyboardShortcut("l", modifiers: .command)
+            Button("Show/Hide History") { model.historyExpanded.toggle() }
+                .keyboardShortcut("y", modifiers: .command)
+            Button("Snap to Grid On/Off") { model.snapToGrid.toggle() }
                 .keyboardShortcut("'", modifiers: .command)
         }
     }

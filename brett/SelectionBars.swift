@@ -10,18 +10,18 @@ struct AlignBar: View {
 
     var body: some View {
         HStack(spacing: 4) {
-            button("align.horizontal.left", "Links ausrichten") { model.align(.left) }
-            button("align.horizontal.center", "Horizontal zentrieren") { model.align(.centerX) }
-            button("align.horizontal.right", "Rechts ausrichten") { model.align(.right) }
+            button("align.horizontal.left", "Align Left") { model.align(.left) }
+            button("align.horizontal.center", "Center Horizontally") { model.align(.centerX) }
+            button("align.horizontal.right", "Align Right") { model.align(.right) }
             Divider().frame(height: 16)
-            button("align.vertical.top", "Oben ausrichten") { model.align(.top) }
-            button("align.vertical.center", "Vertikal zentrieren") { model.align(.centerY) }
-            button("align.vertical.bottom", "Unten ausrichten") { model.align(.bottom) }
+            button("align.vertical.top", "Align Top") { model.align(.top) }
+            button("align.vertical.center", "Center Vertically") { model.align(.centerY) }
+            button("align.vertical.bottom", "Align Bottom") { model.align(.bottom) }
             Divider().frame(height: 16)
-            button("distribute.horizontal.center", "Horizontal verteilen (ab 3)") { model.distribute(horizontal: true) }
-            button("distribute.vertical.center", "Vertikal verteilen (ab 3)") { model.distribute(horizontal: false) }
+            button("distribute.horizontal.center", "Distribute Horizontally (3 or more)") { model.distribute(horizontal: true) }
+            button("distribute.vertical.center", "Distribute Vertically (3 or more)") { model.distribute(horizontal: false) }
             Divider().frame(height: 16)
-            button("square.on.square", "Gruppieren (⌘G)") { model.groupSelection() }
+            button("square.on.square", "Group (⌘G)") { model.groupSelection() }
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
@@ -50,16 +50,16 @@ struct StyleBar: View {
 
             HStack(spacing: 10) {
                 if isShape {
-                    Text("Füllung").font(.caption)
-                    ColorPicker("Füllung",
+                    Text("Fill").font(.caption)
+                    ColorPicker("Fill",
                                 selection: Binding(get: { look.fill },
                                                    set: { c in model.updateAppearance(id) { $0.fill = c } }),
                                 supportsOpacity: true)
                         .labelsHidden()
                 }
 
-                Text("Kontur").font(.caption)
-                ColorPicker("Kontur",
+                Text("Stroke").font(.caption)
+                ColorPicker("Stroke",
                             selection: Binding(get: { look.stroke },
                                                set: { c in model.updateAppearance(id) { $0.stroke = c } }),
                             supportsOpacity: true)
@@ -72,7 +72,7 @@ struct StyleBar: View {
                 }
 
                 if case .line(let data, _) = item.content {
-                    Toggle("Pfeilspitze", isOn: Binding(get: { data.arrow },
+                    Toggle("Arrowhead", isOn: Binding(get: { data.arrow },
                                                         set: { model.setArrow(id, $0) }))
                         .toggleStyle(.checkbox)
                         .font(.caption)

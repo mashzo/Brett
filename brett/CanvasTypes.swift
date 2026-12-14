@@ -33,10 +33,10 @@ enum ShapeKind {
 
     var title: String {
         switch self {
-        case .rectangle: return "Rechteck"
-        case .roundedRectangle: return "Abgerundetes Rechteck"
+        case .rectangle: return "Rectangle"
+        case .roundedRectangle: return "Rounded Rectangle"
         case .ellipse: return "Ellipse"
-        case .triangle: return "Dreieck"
+        case .triangle: return "Triangle"
         }
     }
 
@@ -121,11 +121,16 @@ struct CanvasItem: Identifiable, Equatable {
             return name
         case .text(let s):
             let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmed.isEmpty ? "Text" : String(trimmed.prefix(28))
+            // Full text on one line, like a file name; the panel cuts it off with "…".
+            let oneLine = trimmed.components(separatedBy: .newlines)
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+                .filter { !$0.isEmpty }
+                .joined(separator: " ")
+            return trimmed.isEmpty ? "Text" : oneLine
         case .shape(let kind, _):
             return kind.title
         case .line(let data, _):
-            return data.arrow ? "Pfeil" : "Linie"
+            return data.arrow ? "Arrow" : "Line"
         }
     }
 }
