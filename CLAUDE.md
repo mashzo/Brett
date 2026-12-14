@@ -31,8 +31,9 @@ Source files (all in `brett/`, a folder synced with Xcode, so new files there ar
 |---|---|
 | `MyApp.swift` | App entry `BrettApp`: creates the `CanvasModel`, window and menu commands |
 | `CanvasTypes.swift` | Value types: `CanvasItem`, `ItemContent`, `Appearance`, `LineData`, `Tool`, `ShapeKind`, `ItemGroup`, `Guide`, layer types |
-| `CanvasModel.swift` | `CanvasModel`: document + UI state and all editing logic |
-| `CanvasCommands.swift` | Menu commands (arrange, group, align, view toggles) |
+| `CanvasModel.swift` | `CanvasModel`: document + UI state, all editing logic, undo steps and undo/redo |
+| `DocumentChange.swift` | `DocumentState` (snapshot), `DocumentChange` (one undo step as data), `apply(_:)` |
+| `CanvasCommands.swift` | Menu commands (undo/redo, arrange, group, align, view toggles) |
 | `CanvasView.swift` | The canvas: world, marquee, tool gestures, drop/paste/file dialog, event monitor, HUD |
 | `ItemView.swift` | One item: move gesture, resize handle, text editing, context menu |
 | `ShapeViews.swift` | Shape, line and arrow drawing |
@@ -41,9 +42,11 @@ Source files (all in `brett/`, a folder synced with Xcode, so new files there ar
 | `ToolPalette.swift` | Tool palette on the left |
 | `LayersPanel.swift` | Layers panel with drag-reorder, autoscroll, thumbnails |
 
-Implemented: infinite canvas with pan/zoom (trackpad, pinch, ⌘+scroll), image drop/paste/file dialog, text items (TextEditor), shapes (rect, rounded rect, ellipse, triangle), lines and arrows, marquee selection, multi-move, resize handle, snapping to other items (guides) and optional snap-to-grid, align/distribute bar, z-order commands, groups (⌘G / ⇧⌘G), layers panel with drag-reorder and variable-speed autoscroll, dot grid, light background, tool palette (V select, H hand, T text, L line, A arrow, R rect, O ellipse, Space = temporary hand, Esc = select).
+Tests: `brettTests/brettTests.swift` (target `brettTests`, Swift Testing), 42 tests.
 
-**Not implemented yet:** Undo/Redo, saving/loading, thumbnails/LOD, export, link/portal feature, typography, collaboration.
+Implemented: infinite canvas with pan/zoom (trackpad, pinch, ⌘+scroll), image drop/paste/file dialog, text items (TextEditor), shapes (rect, rounded rect, ellipse, triangle), lines and arrows, marquee selection, multi-move, resize handle, snapping to other items (guides) and optional snap-to-grid, align/distribute bar, z-order commands, groups (⌘G / ⇧⌘G), undo/redo (⌘Z / ⇧⌘Z), layers panel with drag-reorder and variable-speed autoscroll, dot grid, light background, tool palette (V select, H hand, T text, L line, A arrow, R rect, O ellipse, Space = temporary hand, Esc = select).
+
+**Not implemented yet:** saving/loading, thumbnails/LOD, export, link/portal feature, typography, collaboration.
 
 ## Architecture rules
 
@@ -55,17 +58,30 @@ Implemented: infinite canvas with pan/zoom (trackpad, pinch, ⌘+scroll), image 
 - Make the canvas a **reusable component** (it will be embedded small for portals).
 - Plan: every document change becomes an explicit **operation/command** (basis for Undo/Redo and later real-time collaboration). Prefer introducing this before adding many more features.
 
+## Undo/Redo
+
+- **Rule:** every document change goes through a `CanvasModel` method and runs inside a step (`perform`, `beginStep`/`commitStep`, `performCoalesced`). Never mutate `model.items` / `model.groups` directly from a view. Every new action needs a unit test.
+- The model keeps its **own undo history** (`CanvasModel.undoManager`, separate from the window's). Each user action is one named step (transaction); redo works because each undo registers its own reverse.
+- A step is stored as a `DocumentChange`: before/after of only the touched items, layer order and groups only if they changed, plus selection before/after. A step that changes nothing in the document is not recorded (e.g. selecting, a click without drag).
+- One drag (move, resize, draw) = one step. Several images dropped or pasted at once = one step.
+- **Merge window 0.6 s:** repeated style changes of the same item (color picker or stepper drags) are one step until 0.6 s pass without a change. Typing is one step per editing session (until editing ends or another action runs), not time-based. ⌘Z first closes any open step (style change or typing), then undoes it, so nothing is lost or skipped.
+- **No limit** on the number of undo steps (`levelsOfUndo` is not set). Steps keep deleted images in memory.
+- Undo restores the selection from before the step.
+- Edit menu shows the step's name ("Undo Move" etc., localized by the system) and is disabled when there is nothing to undo/redo. While a text item is being edited, ⌘Z / ⇧⌘Z go to the text field (menu items stay enabled); the text field's leftover history is cleared when editing starts or ends.
+- **Not undoable on purpose:** zoom/pan, tool choice, selection clicks, expanding layers, showing/hiding panels, grid toggle.
+- **Tests:** target `brettTests` (Swift Testing), 42 tests. Run them with ⌘U.
+
 ## Planned work (suggested order)
 
-1. Undo/Redo via operations on the model.
-   - Decided: a unit test target (Swift Testing) may be added for this.
-   - Decided: several images dropped or pasted at once = one undo step.
-2. Persistence: **vault** = normal folder (e.g. in Documents) with projects; each board is a readable **JSON** file (`*.board.json`, schema version field), assets in `assets/` named by content hash. Cross-board links by UUID. Use security-scoped bookmarks if sandboxed.
-3. Performance: downsampled thumbnails (ImageIO), async loading off the main thread, disk cache, level of detail by zoom, draw only visible items. AppKit/Core Animation canvas only if still needed.
-4. Links and portal preview, presentation frames.
-5. Export: PDF per frame for clients; editable package (ZIP of JSON + referenced assets, like InDesign "Package"). Warn about missing fonts instead of bundling them.
-6. Typography: replace `TextEditor` with an `NSTextView`-based editor storing attributed text (font, size, kerning, tracking, line height, paragraph indent, bullets, styles).
-7. Collaboration (CRDT or CloudKit), presence, accounts. Keep EU data protection in mind.
+1. **History panel:** a tab next to the layers panel showing a protocol of all steps, including undone (redo) steps, like Photoshop's History. Undone steps appear dimmed. Open question to decide when we plan it: read-only protocol or clickable to jump to a state.
+2. **Properties panel:** a new tab for properties of the selection. The color picker (currently the `StyleBar` with fill, stroke, width, arrow tip) moves into it and gets simplified to match the rest of the board's design. Remove the floating bar once the panel replaces it, after asking.
+   - Both tabs share one right-hand sidebar (Layers / Properties / History): plan the tab container once. Each of 1. and 2. is its own task with a short plan first.
+3. Persistence: **vault** = normal folder (e.g. in Documents) with projects; each board is a readable **JSON** file (`*.board.json`, schema version field), assets in `assets/` named by content hash. Cross-board links by UUID. Use security-scoped bookmarks if sandboxed.
+4. Performance: downsampled thumbnails (ImageIO), async loading off the main thread, disk cache, level of detail by zoom, draw only visible items. AppKit/Core Animation canvas only if still needed.
+5. Links and portal preview, presentation frames.
+6. Export: PDF per frame for clients; editable package (ZIP of JSON + referenced assets, like InDesign "Package"). Warn about missing fonts instead of bundling them.
+7. Typography: replace `TextEditor` with an `NSTextView`-based editor storing attributed text (font, size, kerning, tracking, line height, paragraph indent, bullets, styles).
+8. Collaboration (CRDT or CloudKit), presence, accounts. Keep EU data protection in mind.
 
 ## Conventions
 
