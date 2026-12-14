@@ -56,7 +56,7 @@ Implemented: infinite canvas with pan/zoom (trackpad, pinch, ⌘+scroll), image 
 - **Camera:** `screen = canvas * zoom + offset`. Items store positions/sizes in canvas coordinates. Gestures use the named coordinate space `"viewport"` and divide by `zoom`.
 - Separate **document state** (items, groups, boards) from **ephemeral UI state** (selection, camera, tool, hover). Only document state will be saved or synced.
 - Make the canvas a **reusable component** (it will be embedded small for portals).
-- Plan: every document change becomes an explicit **operation/command** (basis for Undo/Redo and later real-time collaboration). Prefer introducing this before adding many more features.
+- Undo steps are done and are **before/after records** (`DocumentChange`). Real-time collaboration (planned work item 8) may need actual operations on top; we decide that when we get there.
 
 ## Undo/Redo
 
@@ -69,7 +69,7 @@ Implemented: infinite canvas with pan/zoom (trackpad, pinch, ⌘+scroll), image 
 - Undo restores the selection from before the step.
 - Edit menu shows the step's name ("Undo Move" etc., localized by the system) and is disabled when there is nothing to undo/redo. While a text item is being edited, ⌘Z / ⇧⌘Z go to the text field (menu items stay enabled); the text field's leftover history is cleared when editing starts or ends.
 - **Not undoable on purpose:** zoom/pan, tool choice, selection clicks, expanding layers, showing/hiding panels, grid toggle.
-- **Tests:** target `brettTests` (Swift Testing), 42 tests. Run them with ⌘U.
+- **Tests:** target `brettTests` (Swift Testing), 42 tests. To run them, select the brettTests scheme, then ⌘U.
 
 ## Planned work (suggested order)
 
@@ -86,6 +86,7 @@ Implemented: infinite canvas with pan/zoom (trackpad, pinch, ⌘+scroll), image 
 ## Conventions
 
 - English identifiers and comments. UI strings: English base language with German translation via a **String Catalog** (`Localizable.xcstrings`). Do not hard-code new user-facing strings without localization.
+  - Known exception (to-do): the undo step names ("Move", "Align", …) in `CanvasModel.swift` and `CanvasView.swift` are hard-coded English and appear in the Edit menu. Small job: wrap them so they show up in `Localizable.xcstrings` and add the German translations. (The String Catalog does not exist yet.)
 - Prefer small, focused types and files. Propose splitting large files before adding big features.
 - Avoid force unwraps. Handle failure cases (missing files, unreadable images).
 - Keep SwiftUI views small; no heavy work in `body`.
