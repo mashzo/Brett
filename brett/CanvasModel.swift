@@ -20,7 +20,7 @@ final class CanvasModel {
     var lastShapeTool: Tool = .rectangle
     var snapToGrid = false
     // Sidebar panels: expanded or collapsed to a narrow tab (UI state, not part of the board).
-    var layersExpanded = true
+    var layersExpanded = false
     var historyExpanded = false
 
     // Kamera: bildschirmPunkt = canvasPunkt * zoom + offset
@@ -158,6 +158,16 @@ final class CanvasModel {
                                           selectionAfter: selection) else { return }
         history.record(change, name: step.name)
         onCommit?(change, step.name)
+        logHistory("record \"\(step.name)\"")
+    }
+
+    /// Debug builds only: one line per history change in Xcode's console (⇧⌘C),
+    /// to trace hard-to-reproduce timing bugs. Remove once the history is stable.
+    private func logHistory(_ event: String) {
+        #if DEBUG
+        let names = history.steps.enumerated().map { i, s in i < history.position ? s.name : "(\(s.name))" }
+        print("[History] \(event) → position \(history.position)/\(history.steps.count): \(names.joined(separator: ", "))")
+        #endif
     }
 
     // MARK: Undo / Redo
@@ -175,11 +185,13 @@ final class CanvasModel {
     func undo() {
         finishOpenWork()                 // e.g. text typed so far: undo that first
         if let change = history.stepBack() { apply(change) }
+        logHistory("undo")
     }
 
     func redo() {
         finishOpenWork()                 // a pending change is new work and clears redo, as usual
         if let change = history.stepForward() { apply(change) }
+        logHistory("redo")
     }
 
     /// History panel click: show the board right after `stepID` (nil = "Start", before all steps).
@@ -194,6 +206,7 @@ final class CanvasModel {
         }
         while history.position > target, let change = history.stepBack() { apply(change) }
         while history.position < target, let change = history.stepForward() { apply(change) }
+        logHistory("jump to \(target) (History panel click)")
     }
 
     /// Forgets all steps (e.g. after loading a board). The board itself stays as it is.

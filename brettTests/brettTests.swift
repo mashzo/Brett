@@ -319,6 +319,32 @@ struct UndoStepTests {
         #expect(rec.names == ["Typing", "Move"])
     }
 
+    /// The user's report: new text box, type, double-click straight into another box, type,
+    /// then drag. Events in the order the UI sends them (each press of a double-click
+    /// starts a move; the second one is cancelled by the double-click).
+    @Test func typingInANewBoxThenSwitchingToAnotherBox() {
+        let (model, rec) = makeModel()
+        let other = model.items[0].id
+        model.addText(atViewport: CGPoint(x: 500, y: 500))
+        let new = model.items[model.items.count - 1].id
+        model.setText("Hello", for: new)
+
+        model.beginMove(clicked: other, extend: false)   // first press (ends editing of `new`)
+        model.endMove(clicked: other)
+        model.beginMove(clicked: other, extend: false)   // second press
+        model.beginEditing(other)                       // double-click recognized
+        model.endMove(clicked: other)                   // may arrive late, or never
+        model.setText("World", for: other)
+        model.endEditing()
+
+        model.beginMove(clicked: other, extend: false)
+        model.updateMove(screenTranslation: CGSize(width: 50, height: 0))
+        model.endMove(clicked: other)
+
+        #expect(rec.names == ["Add Text", "Typing", "Move"])
+        #expect(model.history.position == model.history.steps.count)   // nothing undone
+    }
+
     @Test func textLayerNameIsTheFullTextOnOneLine() {
         let (model, _) = makeModel()
         let id = model.items[0].id

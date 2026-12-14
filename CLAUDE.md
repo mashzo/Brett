@@ -45,7 +45,7 @@ Source files (all in `brett/`, a folder synced with Xcode, so new files there ar
 | `HistoryPanel.swift` | History panel: one line per step, newest at the top, click to jump, undone steps dimmed |
 | `Sidebar.swift` | `SidebarPanel`: right-hand panel container (header, collapse to a vertical name tab, animated, width dragged at its left edge and remembered); `VerticalText`; `HoverToolTip` (native tooltip for truncated rows) |
 
-Tests: `brettTests/brettTests.swift` (target `brettTests`, Swift Testing), 49 tests.
+Tests: `brettTests/brettTests.swift` (target `brettTests`, Swift Testing), 50 tests.
 
 Implemented: infinite canvas with pan/zoom (trackpad, pinch, ⌘+scroll), image drop/paste/file dialog, text items (TextEditor), shapes (rect, rounded rect, ellipse, triangle), lines and arrows, marquee selection, multi-move, resize handle, snapping to other items (guides) and optional snap-to-grid, align/distribute bar, z-order commands, groups (⌘G / ⇧⌘G), undo/redo (⌘Z / ⇧⌘Z), history panel (⌘Y), layers panel (⌘L) with drag-reorder and variable-speed autoscroll, resizable sidebars, dot grid, light background, tool palette (V select, H hand, T text, L line, A arrow, R rect, O ellipse, Space = temporary hand, Esc = select).
 
@@ -59,7 +59,7 @@ Implemented: infinite canvas with pan/zoom (trackpad, pinch, ⌘+scroll), image 
 - **Camera:** `screen = canvas * zoom + offset`. Items store positions/sizes in canvas coordinates. Gestures use the named coordinate space `"viewport"` and divide by `zoom`.
 - Separate **document state** (items, groups, boards) from **ephemeral UI state** (selection, camera, tool, hover). Only document state will be saved or synced.
 - Make the canvas a **reusable component** (it will be embedded small for portals).
-- **Sidebars:** window layout is canvas | History (later + Properties) | Layers. Each panel is wrapped in `SidebarPanel` and collapses on its own to a narrow tab showing only its vertical name (click the title to collapse, the tab to expand; animated). History starts collapsed, Layers expanded. Expanded width 200–500 pt, default 250 pt, stored per sidebar in UserDefaults via `@AppStorage`; UI state, not part of the board). Shortcuts: ⌘L Layers, ⌘Y History, ⌘I reserved for Properties.
+- **Sidebars:** window layout is canvas | History (later + Properties) | Layers. Each panel is wrapped in `SidebarPanel` and collapses on its own to a narrow tab showing only its vertical name (click the title to collapse, the tab to expand; animated). Both start collapsed. Expanded width 200–500 pt, default 250 pt, stored per sidebar in UserDefaults via `@AppStorage`; UI state, not part of the board). Shortcuts: ⌘L Layers, ⌘Y History, ⌘I reserved for Properties.
 - Undo steps are done and are **before/after records** (`DocumentChange`). Real-time collaboration (planned work item 8) may need actual operations on top; we decide that when we get there.
 
 ## Undo/Redo
@@ -74,7 +74,7 @@ Implemented: infinite canvas with pan/zoom (trackpad, pinch, ⌘+scroll), image 
 - **History panel:** newest step at the top, a "Start" row (board before the first step) at the bottom. Clicking a row jumps there (repeated undo/redo via `jumpInHistory(to:)`).
 - Edit menu shows the step's name ("Undo Move" etc., built in `CanvasModel.undoMenuTitle`) and is disabled when there is nothing to undo/redo. While a text item is being edited, ⌘Z / ⇧⌘Z go to the text field (menu items stay enabled); the text field's leftover history is cleared when editing starts or ends.
 - **Not undoable on purpose:** zoom/pan, tool choice, selection clicks, expanding layers, showing/hiding panels, grid toggle.
-- **Tests:** target `brettTests` (Swift Testing), 49 tests. To run them, select the brettTests scheme, then ⌘U.
+- **Tests:** target `brettTests` (Swift Testing), 50 tests. To run them, select the brettTests scheme, then ⌘U.
 
 ## Planned work (suggested order)
 
@@ -91,12 +91,13 @@ Implemented: infinite canvas with pan/zoom (trackpad, pinch, ⌘+scroll), image 
 5. Links and portal preview, presentation frames.
 6. Export: PDF per frame for clients; editable package (ZIP of JSON + referenced assets, like InDesign "Package"). Warn about missing fonts instead of bundling them.
 7. Typography: replace `TextEditor` with an `NSTextView`-based editor storing attributed text (font, size, kerning, tracking, line height, paragraph indent, bullets, styles).
+   - Rework text as its own tool (maybe with sub-tools). Moving between text boxes must feel intuitive: today you have to leave one box, then double-click into the next.
 8. Collaboration (CRDT or CloudKit), presence, accounts. Keep EU data protection in mind.
 
 ## Conventions
 
 - English identifiers and comments. UI strings: English base language with German translation via a **String Catalog** (`Localizable.xcstrings`). Do not hard-code new user-facing strings without localization.
-  - Known exception (to-do): the undo step names ("Move", "Align", …) in `CanvasModel.swift` and `CanvasView.swift` are hard-coded English and appear in the Edit menu. Small job: wrap them so they show up in `Localizable.xcstrings` and add the German translations. (The String Catalog does not exist yet.) Same for the English History strings ("History", "Start", "Show/Hide History", "Undo …"/"Redo …"), which currently sit next to older German UI strings.
+  - Known exception (to-do): the undo step names ("Move", "Align", …) in `CanvasModel.swift` and `CanvasView.swift` are hard-coded English and appear in the Edit menu. Small job: wrap them so they show up in `Localizable.xcstrings` and add the German translations. (The String Catalog does not exist yet.) Same for all other UI strings (the UI is English everywhere now).
 - **UI language is English for now**; German is added at the end as a language option.
 - **No icons for now:** the user designs their own icons later. Don't add new SF Symbols to the UI; panels use text (title / vertical name tab) instead of icon buttons. Existing symbols (tool palette, layer thumbnails, grid toggle) stay until the custom set exists.
 - Prefer small, focused types and files. Propose splitting large files before adding big features.
@@ -129,3 +130,29 @@ Implemented: infinite canvas with pan/zoom (trackpad, pinch, ⌘+scroll), image 
 ## Definition of done
 
 Builds without warnings that matter, works in a real run (⌘R), no regression in pan/zoom/drag smoothness with ~250 large images, README/CLAUDE.md updated if architecture changed.
+
+## To-do list (collected notes, for deciding future steps)
+
+Except for the open bugs, each point also sits in its section above; this list is the overview. Remove a point when it is done.
+
+**Open bugs**
+- [ ] History: sometimes a "Move" row appears dimmed (undone) or an "Add Text" step seems missing, when working fast (switching text boxes, reordering layers). Only Undo (⌘Z / Edit menu) or a History row click can dim a row. Debug builds print every history change to Xcode's console as `[History] …`; use that log to find the cause.
+- [ ] Remove the `[History]` debug log (`CanvasModel.logHistory`) once that bug is solved.
+
+**Panels**
+- [ ] Properties panel (⌘I), stacked with History (planned work 2).
+- [ ] Setting: only one panel open at a time, or several.
+- [ ] Panels rearrangeable (change their order on the right).
+- [ ] Sidebar option: auto-fit width to the longest line (within 200–500 pt).
+- [ ] Layers panel multi-select: Shift + click (or Shift + hover) selects the range between; ⌥⇧ + click adds or removes single layers.
+
+**History / undo**
+- [ ] Step-name syntax *action · object · filename (if any) · details*, e.g. "Change Rectangle fill color"; a step that touches several objects could expand to one line per object. Afterwards, check the hover tooltip on truncated History rows.
+- [ ] Decide at planned work 8 (collaboration) whether before/after records need real operations on top.
+
+**Text**
+- [ ] Rework text as its own tool (maybe with sub-tools); make moving between text boxes intuitive (planned work 7).
+
+**Design and language**
+- [ ] Custom icons (designed by the user); until then, no new SF Symbols.
+- [ ] German translation at the end via `Localizable.xcstrings` (wrap step names and all UI strings).

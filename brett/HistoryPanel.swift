@@ -21,18 +21,29 @@ struct HistoryPanel: View {
                         row(title: step.name, position: index + 1, current: history.position) {
                             model.jumpInHistory(to: step.id)
                         }
+                        .id(step.id)
                     }
                     // Position 0 = the board before the first step.
                     row(title: String(localized: "Start"), position: 0, current: history.position) {
                         model.jumpInHistory(to: nil)
                     }
+                    .id(Self.startRowID)
                 }
             }
             .onChange(of: history.position) { _, new in
-                withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo(new) }
+                withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo(rowID(at: new)) }
             }
-            .onAppear { proxy.scrollTo(history.position) }
+            .onAppear { proxy.scrollTo(rowID(at: history.position)) }
         }
+    }
+
+    /// Rows are identified by their step's ID, never by position: positions get reused
+    /// when undone steps are dropped, and a reused ID could show an old row's dimming.
+    private static let startRowID = UUID()
+
+    private func rowID(at position: Int) -> UUID {
+        let steps = model.history.steps
+        return position > 0 && position <= steps.count ? steps[position - 1].id : Self.startRowID
     }
 
     /// One line per step; too long = "…" at the end, full name on hover.
@@ -52,6 +63,5 @@ struct HistoryPanel: View {
             .overlay(HoverToolTip(text: title))
             .contentShape(Rectangle())
             .onTapGesture(perform: action)
-            .id(position)
     }
 }
