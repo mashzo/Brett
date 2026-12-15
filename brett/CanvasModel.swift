@@ -22,6 +22,7 @@ final class CanvasModel {
     // Sidebar panels: expanded or collapsed to a narrow tab (UI state, not part of the board).
     var layersExpanded = false
     var historyExpanded = false
+    var propertiesExpanded = false
 
     // Kamera: bildschirmPunkt = canvasPunkt * zoom + offset
     var offset: CGPoint = .zero
@@ -443,26 +444,85 @@ final class CanvasModel {
 
     /// Color pickers and steppers fire many times per second: one step until a short pause.
     func updateAppearance(_ id: UUID, _ change: (inout Appearance) -> Void) {
-        guard let i = index(of: id) else { return }
-        performCoalesced("Change Style", key: "style-\(id)") {
-            switch items[i].content {
-            case .shape(let kind, var look):
-                change(&look)
-                items[i].content = .shape(kind, look)
-            case .line(let data, var look):
-                change(&look)
-                items[i].content = .line(data, look)
-            default:
-                break
+        updateAppearance([id], change)
+    }
+
+    /// Style change for one or several items (Properties panel). Items without a style
+    /// (images, text) are skipped. All of them together are one "Change Style" step;
+    /// rapid repeats on the same set of items merge (see performCoalesced).
+    func updateAppearance(_ ids: Set<UUID>, _ change: (inout Appearance) -> Void) {
+        let targets = items.indices.filter { ids.contains(items[$0].id) && items[$0].appearance != nil }
+        guard !targets.isEmpty else { return }
+        let key = "style-" + targets.map { items[$0].id.uuidString }.sorted().joined(separator: ",")
+        performCoalesced("Change Style", key: key) {
+            for i in targets {
+                switch items[i].content {
+                case .shape(let kind, var look):
+                    change(&look)
+                    items[i].content = .shape(kind, look)
+                case .line(let data, var look):
+                    change(&look)
+                    items[i].content = .line(data, look)
+                default:
+                    break
+                }
             }
         }
     }
 
     func setArrow(_ id: UUID, _ on: Bool) {
-        guard let i = index(of: id), case .line(var data, let look) = items[i].content else { return }
+        setArrow([id], on)
+    }
+
+    /// Arrowhead on/off for all lines among `ids`, as one step.
+    func setArrow(_ ids: Set<UUID>, _ on: Bool) {
+        let targets = items.indices.filter {
+            guard ids.contains(items[$0].id), case .line = items[$0].content else { return false }
+            return true
+        }
+        guard !targets.isEmpty else { return }
         perform(on ? "Add Arrowhead" : "Remove Arrowhead") {
-            data.arrow = on
-            items[i].content = .line(data, look)
+            for i in targets {
+                if case .line(var data, let look) = items[i].content {
+                    data.arrow = on
+                    items[i].content = .line(data, look)
+                }
+            }
+        }
+    }
+
+    /// Properties panel, Transform: position (top-left corner) and/or size of one or several
+    /// items, in canvas points. nil = keep that value. Each item gets the given value.
+    /// Changing only one side of an image keeps its aspect ratio (like the resize handle).
+    /// Position changes are a "Move" step, size changes a "Resize" step; rapid repeats
+    /// (stepper clicks) on the same items merge (see performCoalesced).
+    func setFrame(_ ids: Set<UUID>, x: CGFloat? = nil, y: CGFloat? = nil,
+                  width: CGFloat? = nil, height: CGFloat? = nil) {
+        let targets = items.indices.filter { ids.contains(items[$0].id) }
+        guard !targets.isEmpty else { return }
+        let isResize = width != nil || height != nil
+        let key = (isResize ? "size-" : "position-")
+            + targets.map { items[$0].id.uuidString }.sorted().joined(separator: ",")
+
+        performCoalesced(isResize ? "Resize" : "Move", key: key) {
+            for i in targets {
+                var f = items[i].frame
+                let ratio = f.height > 0 ? f.width / f.height : 1
+                let keepRatio: Bool = { if case .image = items[i].content { return true } else { return false } }()
+
+                if let x { f.origin.x = x }
+                if let y { f.origin.y = y }
+                if let width {
+                    f.size.width = max(1, width)
+                    if keepRatio && height == nil { f.size.height = f.width / ratio }
+                }
+                if let height {
+                    f.size.height = max(1, height)
+                    if keepRatio && width == nil { f.size.width = f.height * ratio }
+                }
+                items[i].size = f.size
+                items[i].center = CGPoint(x: f.midX, y: f.midY)
+            }
         }
     }
 

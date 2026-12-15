@@ -23,33 +23,116 @@ struct CanvasView: View {
     @FocusState private var canvasFocused: Bool
     @Environment(\.undoManager) private var windowUndoManager
 
+    /// Panel order, left to right (see PanelOrder). UI state, remembered across launches.
+    @AppStorage("panelOrder") private var panelOrderText = PanelOrder.encode(PanelOrder.standard)
+
     init(model: CanvasModel) {
         self.model = model
+    }
+
+    // MARK: Panels
+
+    private func expandedBinding(_ panel: PanelID) -> Binding<Bool> {
+        switch panel {
+        case .properties: Binding(get: { model.propertiesExpanded }, set: { model.propertiesExpanded = $0 })
+        case .history: Binding(get: { model.historyExpanded }, set: { model.historyExpanded = $0 })
+        case .layers: Binding(get: { model.layersExpanded }, set: { model.layersExpanded = $0 })
+        }
+    }
+
+    private func title(_ panel: PanelID) -> String {
+        switch panel {
+        case .properties: String(localized: "Properties")
+        case .history: String(localized: "History")
+        case .layers: String(localized: "Layers")
+        }
+    }
+
+    private func shortcut(_ panel: PanelID) -> String {
+        switch panel {
+        case .properties: "⌘I"
+        case .history: "⌘Y"
+        case .layers: "⌘L"
+        }
+    }
+
+    @ViewBuilder
+    private func sidebarPanel(_ panel: PanelID) -> some View {
+        switch panel {
+        case .properties:
+            SidebarPanel(title: title(panel), shortcut: shortcut(panel), isExpanded: expandedBinding(panel),
+                         widthKey: "propertiesSidebarWidth", arrange: arrangeActions(panel)) {
+                PropertiesPanel(model: model)
+            }
+        case .history:
+            SidebarPanel(title: title(panel), count: model.history.steps.count, shortcut: shortcut(panel),
+                         isExpanded: expandedBinding(panel),
+                         widthKey: "historySidebarWidth", arrange: arrangeActions(panel)) {
+                HistoryPanel(model: model)
+            }
+        case .layers:
+            SidebarPanel(title: title(panel), count: model.items.count, shortcut: shortcut(panel),
+                         isExpanded: expandedBinding(panel),
+                         widthKey: "layersSidebarWidth", arrange: arrangeActions(panel)) {
+                LayersPanel(model: model)
+            }
+        }
+    }
+
+    /// Collapsed panels as folder tabs, stacked top to bottom in panel order.
+    private func tabColumn(_ panels: [PanelID]) -> some View {
+        VStack(spacing: 6) {
+            ForEach(panels, id: \.self) { panel in
+                PanelTab(title: title(panel), shortcut: shortcut(panel), arrange: arrangeActions(panel)) {
+                    expandedBinding(panel).wrappedValue = true
+                }
+                .transition(.opacity)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.top, 8)
+        .frame(width: PanelTab.width + 4, alignment: .trailing)
+        .frame(maxHeight: .infinity)
+        .background(Color(nsColor: .windowBackgroundColor))
+        .overlay(alignment: .leading) {
+            Rectangle().fill(Color(nsColor: .separatorColor)).frame(width: 1)
+        }
+    }
+
+    private func arrangeActions(_ panel: PanelID) -> PanelArrangeActions {
+        let order = PanelOrder.decode(panelOrderText)
+        func move(_ offset: Int) -> (() -> Void)? {
+            let moved = PanelOrder.moving(panel, by: offset, in: order)
+            guard moved != order else { return nil }
+            return { panelOrderText = PanelOrder.encode(moved) }
+        }
+        return PanelArrangeActions(moveLeft: move(-1), moveRight: move(1),
+                                   reset: { panelOrderText = PanelOrder.encode(PanelOrder.standard) })
     }
 
     var body: some View {
         HStack(spacing: 0) {
             canvas
-            // Order: canvas | History (later + Properties) | Layers.
-            // Each panel collapses to a narrow tab with its name and can be resized when open.
-            SidebarPanel(title: String(localized: "History"), count: model.history.steps.count,
-                         shortcut: "⌘Y",
-                         isExpanded: Binding(get: { model.historyExpanded },
-                                             set: { model.historyExpanded = $0 }),
-                         widthKey: "historySidebarWidth") {
-                HistoryPanel(model: model)
+            // Default order: canvas | Properties | History | Layers. Right-click a panel's
+            // title or tab to move it. Open panels sit side by side; collapsed ones become
+            // tabs in one column at the right edge.
+            let order = PanelOrder.decode(panelOrderText)
+            let open = order.filter { expandedBinding($0).wrappedValue }
+            let collapsed = order.filter { !expandedBinding($0).wrappedValue }
+            ForEach(open, id: \.self) { panel in
+                sidebarPanel(panel)
+                    .transition(.move(edge: .trailing).combined(with: .opacity))
             }
-            SidebarPanel(title: String(localized: "Layers"), count: model.items.count,
-                         shortcut: "⌘L",
-                         isExpanded: Binding(get: { model.layersExpanded },
-                                             set: { model.layersExpanded = $0 }),
-                         widthKey: "layersSidebarWidth") {
-                LayersPanel(model: model)
+            if !collapsed.isEmpty {
+                tabColumn(collapsed)
+                    .transition(.move(edge: .trailing))
             }
         }
         // Smooth open/close of the panels, however they are toggled (click, menu, shortcut).
+        .animation(.easeInOut(duration: 0.25), value: model.propertiesExpanded)
         .animation(.easeInOut(duration: 0.25), value: model.historyExpanded)
         .animation(.easeInOut(duration: 0.25), value: model.layersExpanded)
+        .animation(.easeInOut(duration: 0.25), value: panelOrderText)
         .preferredColorScheme(.light)   // remove this line if the app should follow the system appearance
         .toolbar {
             ToolbarItemGroup {
@@ -116,10 +199,6 @@ struct CanvasView: View {
             VStack(spacing: 8) {
                 if model.selection.count >= 2 {
                     AlignBar(model: model)
-                }
-                if model.selection.count == 1, let id = model.selection.first,
-                   model.item(id)?.appearance != nil {
-                    StyleBar(model: model, id: id)
                 }
             }
             .padding(.top, 12)
@@ -379,6 +458,7 @@ struct CanvasView: View {
     private func handleKeyDown(_ event: NSEvent) -> NSEvent? {
         guard model.editingID == nil,
               event.window?.isMainWindow == true,
+              !(event.window?.firstResponder is NSTextView),   // typing in a field (e.g. Properties)
               event.modifierFlags.intersection([.command, .option, .control]).isEmpty
         else { return event }
 

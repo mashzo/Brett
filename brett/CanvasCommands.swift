@@ -55,6 +55,8 @@ struct CanvasCommands: Commands {
         }
 
         CommandGroup(after: .sidebar) {
+            Button("Show/Hide Properties") { model.propertiesExpanded.toggle() }
+                .keyboardShortcut("i", modifiers: .command)
             Button("Show/Hide Layers") { model.layersExpanded.toggle() }
                 .keyboardShortcut("l", modifiers: .command)
             Button("Show/Hide History") { model.historyExpanded.toggle() }

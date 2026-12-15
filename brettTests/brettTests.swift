@@ -656,3 +656,125 @@ struct HistoryTests {
         #expect(!model.canUndo && !model.canRedo)
     }
 }
+
+// MARK: - Properties panel (style of several items at once)
+
+@MainActor
+struct PropertiesTests {
+
+    private func draw(_ model: CanvasModel, _ tool: Tool, at x: CGFloat) -> UUID {
+        let id = model.beginDraw(tool, atViewport: CGPoint(x: x, y: 10))
+        model.updateDraw(id, tool: tool, from: CGPoint(x: x, y: 10), to: CGPoint(x: x + 80, y: 90))
+        model.finishDraw(id, tool: tool, dragged: true)
+        return id
+    }
+
+    private func look(_ model: CanvasModel, _ id: UUID) -> Appearance? {
+        model.item(id)?.appearance
+    }
+
+    @Test func styleOfSeveralItemsIsOneStep() {
+        let model = CanvasModel()
+        let a = draw(model, .rectangle, at: 10)
+        let b = draw(model, .ellipse, at: 200)
+        let line = draw(model, .line, at: 400)
+        model.addText("note", atViewport: CGPoint(x: 600, y: 10))
+        let text = model.items[model.items.count - 1].id
+        let stepsBefore = model.history.steps.count
+        let widthsBefore = [a, b, line].map { look(model, $0)?.lineWidth }
+
+        for w in 1...5 { model.updateAppearance([a, b, line, text]) { $0.lineWidth = CGFloat(w) } }
+        model.commitPendingChanges()
+
+        #expect(model.history.steps.count == stepsBefore + 1)     // merged into one step
+        #expect(model.history.undoName == "Change Style")
+        #expect([a, b, line].allSatisfy { look(model, $0)?.lineWidth == 5 })
+        model.undo()
+        #expect([a, b, line].map { look(model, $0)?.lineWidth } == widthsBefore)
+    }
+
+    @Test func styleChangeWithoutStyledItemsRecordsNothing() {
+        let model = CanvasModel()
+        model.addText("note", atViewport: CGPoint(x: 10, y: 10))
+        let text = model.items[0].id
+        let stepsBefore = model.history.steps.count
+        model.updateAppearance([text]) { $0.lineWidth = 9 }
+        model.commitPendingChanges()
+        #expect(model.history.steps.count == stepsBefore)
+    }
+
+    @Test func arrowheadForSeveralLinesIsOneStep() {
+        let model = CanvasModel()
+        let l1 = draw(model, .line, at: 10)
+        let l2 = draw(model, .arrow, at: 200)
+        let rect = draw(model, .rectangle, at: 400)
+        let stepsBefore = model.history.steps.count
+
+        model.setArrow([l1, l2, rect], true)
+        #expect(model.history.steps.count == stepsBefore + 1)
+        #expect(model.history.undoName == "Add Arrowhead")
+        for id in [l1, l2] {
+            guard case .line(let data, _)? = model.item(id)?.content else { Issue.record("not a line"); continue }
+            #expect(data.arrow)
+        }
+        model.undo()
+        guard case .line(let data, _)? = model.item(l1)?.content else { Issue.record("not a line"); return }
+        #expect(!data.arrow)
+    }
+
+    @Test func transformPositionAndSize() {
+        let model = CanvasModel()
+        let a = draw(model, .rectangle, at: 10)
+        let b = draw(model, .ellipse, at: 200)
+        let before = model.documentState
+
+        model.setFrame([a, b], x: 300)
+        model.commitPendingChanges()
+        #expect(model.history.undoName == "Move")
+        #expect(model.item(a)?.frame.minX == 300 && model.item(b)?.frame.minX == 300)
+        let heightA = model.item(a)?.frame.height
+
+        model.setFrame([a], width: 500)
+        model.commitPendingChanges()
+        #expect(model.history.undoName == "Resize")
+        #expect(model.item(a)?.frame.width == 500)
+        #expect(model.item(a)?.frame.minX == 300)              // top-left corner stays
+        #expect(model.item(a)?.frame.height == heightA)        // shapes resize freely
+
+        model.undo()
+        model.undo()
+        #expect(model.documentState == before)
+    }
+
+    @Test func transformStepperClicksMergeIntoOneStep() {
+        let model = CanvasModel()
+        let a = draw(model, .rectangle, at: 10)
+        let steps = model.history.steps.count
+        for h in [100, 101, 102] { model.setFrame([a], height: CGFloat(h)) }
+        model.commitPendingChanges()
+        #expect(model.history.steps.count == steps + 1)
+    }
+
+    @Test func transformKeepsImageAspectRatio() {
+        let model = CanvasModel()
+        model.perform("Add Image") {
+            model.items.append(CanvasItem(name: "photo.jpg", content: .image(NSImage(size: NSSize(width: 4, height: 2))),
+                                          center: CGPoint(x: 100, y: 50), size: CGSize(width: 200, height: 100)))
+        }
+        let id = model.items[0].id
+        model.setFrame([id], width: 400)
+        #expect(model.item(id)?.frame.size == CGSize(width: 400, height: 200))
+        model.setFrame([id], height: 50)
+        #expect(model.item(id)?.frame.size == CGSize(width: 100, height: 50))
+    }
+
+    @Test func panelOrder() {
+        #expect(PanelOrder.standard == [.properties, .history, .layers])
+        #expect(PanelOrder.decode("") == PanelOrder.standard)
+        #expect(PanelOrder.decode("layers,bogus,history,layers") == [.layers, .history, .properties])
+        #expect(PanelOrder.decode(PanelOrder.encode([.history, .layers, .properties])) == [.history, .layers, .properties])
+        #expect(PanelOrder.moving(.history, by: -1, in: PanelOrder.standard) == [.history, .properties, .layers])
+        #expect(PanelOrder.moving(.properties, by: -1, in: PanelOrder.standard) == PanelOrder.standard)
+        #expect(PanelOrder.moving(.layers, by: 1, in: PanelOrder.standard) == PanelOrder.standard)
+    }
+}
